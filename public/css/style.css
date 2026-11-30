@@ -145,6 +145,15 @@ button.link:hover:not(:disabled) { color: var(--ink); transform: none; box-shado
   border-radius: 8px;
 }
 
+.weakness {
+  padding: 4px 8px;
+  font-size: 1rem;
+  border: 1.5px dashed var(--hp-low, var(--ink));
+  border-radius: 8px;
+}
+
+.quick-start { width: auto; margin: 6px auto; }
+
 .stats {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -230,6 +239,21 @@ summary { cursor: pointer; text-decoration: underline; }
 
 .status { display: grid; gap: 4px; min-width: 0; }
 .status.alpha { background: var(--accent); }
+.status.omega { background: var(--prime); color: var(--sheet); }
+.status.omega .badge.weak { color: var(--sheet); border-color: var(--sheet); }
+.omega-warning { color: var(--prime); font-weight: 700; }
+.gameover.win { background: var(--accent); }
+.gameover .unlocks { margin: 8px 0; padding: 4px 10px; background: var(--sheet); border: 1.5px dashed var(--prime); border-radius: 8px; }
+.gameover .unlocks p { margin: 4px 0; }
+.tag.master { color: var(--prime); font-weight: 700; }
+.master-note { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 1rem; border: 1.5px solid var(--prime); border-radius: 8px; }
+.master-note p { margin: 0; flex: 1; }
+.master-note.off { border-style: dashed; border-color: var(--muted); }
+.master-toggle { width: auto; padding: 2px 10px; white-space: nowrap; }
+.master-toggle[aria-pressed="true"] { background: var(--accent); }
+/* Master characters (with the status switched on) get a light gray border. */
+.char-card.master, .status.master { border-color: var(--prime); }
+.move.omega { border-style: double; border-width: 5px; }
 .status .passive { font-size: 0.95rem; background: transparent; }
 
 .status-head {
@@ -252,6 +276,8 @@ summary { cursor: pointer; text-decoration: underline; }
 
 .badge.shield { background: var(--shield); }
 .badge.stun { background: var(--prime); }
+.badge.weak { color: var(--ink); background: transparent; border: 1.5px dashed var(--ink); }
+.move.weak-hit { border-style: dashed; border-width: 2.5px; }
 
 .bar {
   display: grid;

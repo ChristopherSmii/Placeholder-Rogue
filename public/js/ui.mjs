@@ -1,14 +1,17 @@
 import {
-  SPECIAL, STAT_INFO, RULES, MAX_ATTACKS, PRIME_LEVEL,
-  maxHp, runMaxHp, gearBonuses, rollEquipmentDrop, equipGear, maxStamina, attackAtLevel, levelLabel, hitChance,
+  SPECIAL, STAT_INFO, RULES, MAX_ATTACKS, PRIME_LEVEL, OMEGA_LEVEL, isPrimeLevel,
+  maxHp, runMaxHp, gearBonuses, rollEquipmentDrop, equipGear, maxStamina, attackAtLevel, levelLabel, attackHitChance, isStunned,
   newRun, startBattle, pickWildCharacter, runTurn, finishBattle, rollRewards, applyReward,
   boostedStats, normalizeProfile, ownedCount, addToInventory, buyItem, consumeItems,
-  awardRunPoints, rollAlphaDrop, killsInRun, canUseAttack, playerPrimeBonusReady,
+  awardRunPoints, rollAlphaDrop, killsInRun, canUseAttack, primeUsesPerBattle, playerPrimeBonusReady, hitsWeakness, randomLoadout,
+  GAME_MODES, DEFAULT_MODE, isOmegaWave, isMaster, hasOmegaAttack, statCapFor, claimOmegaRewards, canGoOmega,
 } from './engine.mjs';
 
 const app = document.getElementById('app');
 const BEST_KEY = 'doodleRogue.bestWave';
 const PROFILE_KEY = 'doodleRogue.profile';
+const MODE_KEY = 'doodleRogue.mode';
+const MASTER_OFF_KEY = 'doodleRogue.masterOff';
 const EVENT_DELAY = 650;
 const STARTING_ATTACKS = 2;
 
@@ -18,6 +21,8 @@ let battle;
 let keyHandler = null;
 let bestAtRunStart = 0; // The best score is saved mid-run, so game over compares against this.
 let profile = loadProfile();
+let mode = loadMode(); // The last mode picked, remembered for Quick start; a run keeps its own in run.mode.
+let masterOff = loadMasterOff(); // Names of Masters the player switched to normal status
 
 // --- Small helpers ---
 
@@ -49,12 +54,65 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const titleCase = (text) => text.replace(/\b\w/g, (c) => c.toUpperCase());
 const attackDef = (name) => data.attacks.find((def) => def.name === name);
 
-function readBest() {
-  try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch { return 0; }
+// Each mode keeps its own best. Sandbox uses the original key so older saves still count.
+const bestKey = (forMode) => (forMode === DEFAULT_MODE ? BEST_KEY : `${BEST_KEY}.${forMode}`);
+
+function readBest(forMode = mode) {
+  try { return Number(localStorage.getItem(bestKey(forMode))) || 0; } catch { return 0; }
 }
 
-function saveBest(wave) {
-  try { if (wave > readBest()) localStorage.setItem(BEST_KEY, String(wave)); } catch { /* best score is optional */ }
+function saveBest(wave, forMode = run.mode) {
+  try { if (wave > readBest(forMode)) localStorage.setItem(bestKey(forMode), String(wave)); } catch { /* best score is optional */ }
+}
+
+// Beating the Omega boss moves the run past its wave, so a best above it means a win.
+function bestText(forMode, prefix = 'Best run: ') {
+  const best = readBest(forMode);
+  if (!best) return '';
+  if (GAME_MODES[forMode].omegaBoss && best > RULES.omegaBossWave) return `${prefix}beat the Omega boss!`;
+  return `${prefix}reached wave ${best}`;
+}
+
+// One line with the best of every mode that has been played.
+function allBestsText() {
+  const parts = Object.entries(GAME_MODES)
+    .map(([key, info]) => bestText(key, `${info.name} `))
+    .filter(Boolean);
+  return parts.length ? `Best runs: ${parts.join(' · ')}` : '';
+}
+
+function loadMode() {
+  try {
+    const saved = localStorage.getItem(MODE_KEY);
+    return GAME_MODES[saved] ? saved : DEFAULT_MODE;
+  } catch { return DEFAULT_MODE; }
+}
+
+function loadMasterOff() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(MASTER_OFF_KEY));
+    return new Set(Array.isArray(saved) ? saved : []);
+  } catch { return new Set(); }
+}
+
+function saveMasterOff() {
+  try { localStorage.setItem(MASTER_OFF_KEY, JSON.stringify([...masterOff])); } catch { /* resets next visit */ }
+}
+
+// True when the character is a Master and the player left that status switched on.
+const masterOn = (character) => isMaster(profile, character) && !masterOff.has(character.name);
+const capFor = (character) => statCapFor(profile, character, masterOn(character));
+
+// HP and stamina before a run starts, counting Master bonuses when the status is on.
+function startingPools(character, stats) {
+  const master = masterOn(character);
+  const hp = maxHp(stats) + (master ? RULES.masterBonusHp : 0);
+  const stamina = maxStamina(stats) + (master ? RULES.masterBonusStamina : 0);
+  return `${hp} HP · ${stamina} stamina`;
+}
+
+function saveMode() {
+  try { localStorage.setItem(MODE_KEY, mode); } catch { /* falls back to the default next visit */ }
 }
 
 function loadProfile() {
@@ -66,7 +124,7 @@ function saveProfile() {
 }
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
-const heldLabel = (attack) => (attack.level === PRIME_LEVEL ? 'Prime + Lv 3' : levelLabel(attack.level));
+const heldLabel = (attack) => (isPrimeLevel(attack.level) ? `${levelLabel(attack.level)} + Lv 3` : levelLabel(attack.level));
 const inventoryTotal = () => Object.values(profile.inventory).reduce((sum, count) => sum + count, 0);
 
 function statBadge(stat) {
@@ -82,12 +140,13 @@ function primeTraits(prime) {
   return traits.join(', ');
 }
 
-function statBars(stats, base = stats) {
+// `cap` is the number of pips: Masters get more.
+function statBars(stats, base = stats, cap = RULES.statCap) {
   return h('dl', { class: 'stats' }, SPECIAL.map((key) => [
     h('dt', { title: STAT_INFO[key].name }, key.toUpperCase()),
     h('dd', {},
       h('span', { class: 'pips', 'aria-hidden': 'true' },
-        Array.from({ length: RULES.statCap }, (_, i) => h('i', {
+        Array.from({ length: cap }, (_, i) => h('i', {
           class: i < base[key] ? 'on' : i < stats[key] ? 'on gained' : '',
         }))),
       h('b', {}, String(stats[key]))),
@@ -105,12 +164,51 @@ function passiveNote(passive) {
     : null;
 }
 
+// Masters can play a run with or without their status; `onChange` redraws the sheet.
+function masterNote(character, onChange) {
+  if (!isMaster(profile, character)) return null;
+  const on = masterOn(character);
+  const toggle = () => {
+    if (on) masterOff.add(character.name);
+    else masterOff.delete(character.name);
+    saveMasterOff();
+    onChange();
+  };
+  return h('div', { class: `master-note${on ? '' : ' off'}` },
+    h('p', {}, h('b', {}, '★ Master'), on
+      ? ` +${RULES.masterBonusHp} max HP, +${RULES.masterBonusStamina} stamina, and stats can train up to ${RULES.masterStatCap} instead of ${RULES.statCap} this run.`
+      : ` Master status is off: no bonus HP or stamina, and stats stop at ${RULES.statCap} this run.`),
+    h('button', { class: 'master-toggle', 'aria-pressed': String(on), onClick: toggle },
+      on ? 'Master: On' : 'Master: Off'));
+}
+
+function omegaProgress(attack) {
+  if (!run || !canGoOmega(run, attack)) return null;
+  const left = RULES.omegaAfterPrimeKills - (attack.primeKills ?? 0);
+  return `Omega in ${plural(left, 'more Prime kill')}`;
+}
+
+// The mode is picked later, so this mentions the modes that switch weaknesses off.
+function weaknessNote(character) {
+  const off = Object.values(GAME_MODES).filter((info) => !info.weaknesses).map((info) => info.name);
+  return character.weakness
+    ? h('p', { class: 'weakness' }, h('b', {}, 'Weak to'), ` ${titleCase(character.weakness)}: takes ${RULES.weaknessMultiplier}× damage from it, and it hits more often (+${RULES.weaknessHitBonus}%) and crits more (+${RULES.weaknessCritBonus}%)`,
+      off.length ? ` (not in ${off.join(', ')}).` : '.')
+    : null;
+}
+
+// Skips every menu: random fighter, random attacks, no items, and the last mode played.
+function quickStart() {
+  const { character, attackNames } = randomLoadout(data.characters, data.attacks, STARTING_ATTACKS);
+  startRun(character, attackNames);
+}
+
 // --- Step 1: choose a character ---
 
 // Selecting updates the page in place: rebuilding it would make every portrait blink.
 function renderSelect(initial = data.characters[0]) {
-  const best = readBest();
   let selected = initial;
+  const bests = allBestsText();
 
   const cards = data.characters.map((character) => h('button', {
     class: 'char-card',
@@ -118,6 +216,7 @@ function renderSelect(initial = data.characters[0]) {
   },
     h('img', { src: character.picture, alt: '' }),
     h('span', { class: 'char-name' }, character.name),
+    isMaster(profile, character) ? h('span', { class: 'tag master' }, '★ Master') : null,
     character.passive ? h('span', { class: 'tag' }, character.passive.name) : null));
 
   const portrait = h('img', { alt: '' });
@@ -130,18 +229,29 @@ function renderSelect(initial = data.characters[0]) {
     data.characters.forEach((other, i) => {
       cards[i].classList.toggle('selected', other === character);
       cards[i].setAttribute('aria-pressed', String(other === character));
+      cards[i].classList.toggle('master', masterOn(other));
     });
     if (portrait.getAttribute('src') !== character.picture) portrait.src = character.picture;
     name.textContent = character.name;
-    summary.textContent = `${maxHp(character.stats)} HP · ${maxStamina(character.stats)} stamina`;
-    sheet.replaceChildren(...[passiveNote(character.passive), statBars(character.stats)].filter(Boolean));
+    summary.textContent = startingPools(character, character.stats);
+    sheet.replaceChildren(...[
+      masterNote(character, () => select(character)),
+      passiveNote(character.passive),
+      weaknessNote(character),
+      statBars(character.stats, character.stats, capFor(character)),
+    ].filter(Boolean));
   };
 
   show(
     h('header', { class: 'title' },
       h('h1', {}, 'Placeholder Rogue'),
       h('p', {}, 'Pick a fighter. Beat whatever wanders in. See how far you get.'),
-      best ? h('p', { class: 'best' }, `Best run: reached wave ${best}`) : null,
+      h('button', {
+        class: 'primary quick-start',
+        title: `Random fighter, random attacks, no items, ${GAME_MODES[mode].name} mode`,
+        onClick: quickStart,
+      }, `Quick start ⚡ (${GAME_MODES[mode].name})`),
+      bests ? h('p', { class: 'best' }, bests) : null,
       h('div', { class: 'profile-bar' },
         h('span', {}, `${plural(profile.points, 'point')} · ${plural(inventoryTotal(), 'item')}`),
         h('button', { class: 'shop-link', onClick: () => renderShop(() => renderSelect(selected)) }, 'Shop & inventory'))),
@@ -214,13 +324,13 @@ function renderShop(back) {
   refresh();
 }
 
-// --- Step 3: consume items, then start the run ---
+// --- Step 4: consume items, then start the run ---
 
 function startRun(character, attackNames, consumed = []) {
   consumeItems(profile, consumed);
   saveProfile();
   bestAtRunStart = readBest();
-  run = newRun(character, attackNames, consumed);
+  run = newRun(character, attackNames, consumed, mode, profile, masterOn(character));
   nextBattle();
 }
 
@@ -253,20 +363,21 @@ function renderItemPicker(character, attackNames) {
   });
 
   const refresh = () => {
-    const stats = boostedStats(character, consumed());
+    const cap = capFor(character);
+    const stats = boostedStats(character, consumed(), cap);
     for (const { item, count, minus, plus } of rows) {
       count.textContent = String(uses.get(item));
       minus.disabled = uses.get(item) === 0;
-      plus.disabled = uses.get(item) >= ownedCount(profile, item.name) || stats[item.stat] >= RULES.statCap;
+      plus.disabled = uses.get(item) >= ownedCount(profile, item.name) || stats[item.stat] >= cap;
     }
     preview.replaceChildren(
-      h('p', { class: 'muted' }, `${maxHp(stats)} HP · ${maxStamina(stats)} stamina`),
-      statBars(stats, character.stats));
+      h('p', { class: 'muted' }, startingPools(character, stats)),
+      statBars(stats, character.stats, cap));
   };
 
   show(
     h('header', { class: 'title small' },
-      h('button', { class: 'link', onClick: () => renderAttackPicker(character, attackNames) }, '← Back'),
+      h('button', { class: 'link', onClick: () => renderModePicker(character, attackNames) }, '← Back'),
       h('h1', {}, 'Use items?'),
       h('p', {}, `Consumed items boost ${character.name} for this run only, and are used up even if you lose quickly.`)),
     h('div', { class: 'select-layout' },
@@ -298,7 +409,11 @@ function renderAttackPicker(character, chosen = []) {
     },
       h('span', { class: 'attack-name' }, titleCase(def.name)),
       h('span', { class: 'attack-meta' }, `Damage ${levels} · costs ${def.staminaCost} stamina`),
-      h('span', { class: 'attack-prime' }, `Prime: ${attackAtLevel(def, PRIME_LEVEL).damage} damage, ${primeTraits(def.prime) || 'no extras'}`));
+      h('span', { class: 'attack-prime' }, `Prime: ${attackAtLevel(def, PRIME_LEVEL).damage} damage, ${primeTraits(def.prime) || 'no extras'}`),
+      hasOmegaAttack(profile, def.name)
+        ? h('span', { class: 'attack-prime' },
+          `★ Omega unlocked: once Prime, it turns Omega after ${RULES.omegaAfterPrimeKills} Prime kills (${attackAtLevel(def, OMEGA_LEVEL).damage} damage, ${RULES.omegaUsesPerBattle}× per battle)`)
+        : null);
   };
 
   show(
@@ -311,13 +426,39 @@ function renderAttackPicker(character, chosen = []) {
       h('button', {
         class: 'primary',
         disabled: chosen.length !== STARTING_ATTACKS,
-        onClick: () => {
-          if (inventoryTotal() > 0) renderItemPicker(character, chosen);
-          else startRun(character, chosen);
-        },
+        onClick: () => renderModePicker(character, chosen),
       }, chosen.length !== STARTING_ATTACKS
         ? `Choose ${STARTING_ATTACKS - chosen.length} more`
-        : inventoryTotal() > 0 ? 'Next: items →' : 'Start run →')),
+        : 'Next: game mode →')),
+  );
+}
+
+// --- Step 3: choose a game mode ---
+
+function renderModePicker(character, attackNames) {
+  const choose = (key) => {
+    mode = key;
+    saveMode();
+    if (inventoryTotal() > 0) renderItemPicker(character, attackNames);
+    else startRun(character, attackNames);
+  };
+
+  show(
+    h('header', { class: 'title small' },
+      h('button', { class: 'link', onClick: () => renderAttackPicker(character, attackNames) }, '← Back'),
+      h('h1', {}, 'Choose a game mode'),
+      h('p', {}, inventoryTotal() > 0 ? 'Next you can use items.' : `Picking one starts ${character.name}'s run.`)),
+    h('section', { class: 'attack-list' }, Object.entries(GAME_MODES).map(([key, info]) => {
+      const best = bestText(key);
+      return h('button', {
+        class: `attack-option${key === mode ? ' selected' : ''}`,
+        'aria-pressed': key === mode ? 'true' : 'false',
+        onClick: () => choose(key),
+      },
+        h('span', { class: 'attack-name' }, info.name),
+        h('span', { class: 'attack-meta' }, info.description),
+        best ? h('span', { class: 'attack-prime' }, best) : null);
+    })),
   );
 }
 
@@ -347,9 +488,10 @@ function fighterPanel(fighter) {
   const badges = h('span', { class: 'badges' });
   const picture = h('img', { src: fighter.picture, alt: fighter.name, class: 'fighter-img' });
   const stage = h('div', { class: `stage ${fighter.side}` }, picture);
-  const enemyPrime = fighter.side === 'enemy' ? fighter.attacks.find((attack) => attack.level === PRIME_LEVEL) : null;
+  const enemyPrime = fighter.side === 'enemy' ? fighter.attacks.find((attack) => isPrimeLevel(attack.level)) : null;
 
-  const panel = h('div', { class: `sheet status ${fighter.side}${fighter.isAlpha ? ' alpha' : ''}` },
+  const rank = fighter.isOmega ? ' omega' : fighter.isAlpha ? ' alpha' : fighter.side === 'player' && run.master ? ' master' : '';
+  const panel = h('div', { class: `sheet status ${fighter.side}${rank}` },
     h('div', { class: 'status-head' },
       h('h2', {}, fighter.name),
       badges),
@@ -371,6 +513,7 @@ function fighterPanel(fighter) {
       badges.replaceChildren(...[
         shield > 0 ? h('span', { class: 'badge shield' }, `Shield ${shield}`) : null,
         stunned ? h('span', { class: 'badge stun' }, 'Stunned') : null,
+        fighter.weakness ? h('span', { class: 'badge weak' }, `Weak: ${titleCase(fighter.weakness)}`) : null,
         enemyPrime ? h('span', { class: `badge prime${primeSpent ? ' spent' : ''}` },
           primeSpent ? 'Prime used' : `Prime ${titleCase(enemyPrime.name)}`) : null,
       ].filter(Boolean));
@@ -414,7 +557,7 @@ function renderBattle() {
     switch (event.type) {
       case 'hit':
         replayClass(target.picture, 'shake');
-        floatText(target, `-${event.amount}${event.crit ? '!' : ''}`, event.crit ? 'crit' : 'damage');
+        floatText(target, `-${event.amount}${event.crit ? '!' : ''}`, event.crit || event.weak ? 'crit' : 'damage');
         break;
       case 'miss': floatText(target, 'miss', 'miss'); break;
       case 'heal': floatText(target, `+${event.amount}`, 'heal'); break;
@@ -460,23 +603,33 @@ function renderBattle() {
     const me = battle.player;
     const bonusReady = playerPrimeBonusReady(battle);
     const buttons = me.attacks.map((attack, index) => {
-      const isPrime = attack.level === PRIME_LEVEL;
+      const isPrime = isPrimeLevel(attack.level);
       const spent = isPrime && me.primeSpent;
       const boosted = isPrime && !spent && bonusReady;
       const baseDamage = attack.damage + Math.floor(me.stats.s / RULES.strengthPerDamage);
-      const damage = boosted ? Math.ceil(baseDamage * RULES.primeAfterRestMultiplier) : baseDamage;
+      const weak = hitsWeakness(battle.enemy, attack);
+      const restDamage = boosted ? Math.ceil(baseDamage * RULES.primeAfterRestMultiplier) : baseDamage;
+      const damage = weak ? Math.ceil(restDamage * RULES.weaknessMultiplier) : restDamage;
       const bonusPercent = Math.round((RULES.primeAfterRestMultiplier - 1) * 100);
-      const traits = [primeTraits(attack), spent ? 'used this battle' : 'once per battle'].filter(Boolean).join(', ');
+      const uses = primeUsesPerBattle(attack.level);
+      const usesLeft = uses - me.primeUses;
+      const usage = spent ? 'used this battle' : uses === 1 ? 'once per battle' : `${plural(usesLeft, 'use')} left this battle`;
+      const traits = [primeTraits(attack), usage].filter(Boolean).join(', ');
       return h('button', {
-        class: `move${isPrime ? ' prime' : ''}${boosted ? ' boosted' : ''}`,
+        class: `move${isPrime ? ' prime' : ''}${attack.level === OMEGA_LEVEL ? ' omega' : ''}${boosted ? ' boosted' : ''}${weak ? ' weak-hit' : ''}`,
         disabled: locked || !canUseAttack(me, attack),
         onClick: () => act({ type: 'attack', index }),
       },
         h('span', { class: 'move-name' }, h('kbd', {}, String(index + 1)), titleCase(attack.name)),
         h('span', { class: 'move-level' }, levelLabel(attack.level)),
         h('span', { class: 'move-meta' },
-          `${damage} dmg · ${attack.staminaCost} stamina · ${hitChance(me.stats, battle.enemy.stats, battle.enemy.gear.dodge)}% hit`),
+          `${damage} dmg · ${attack.staminaCost} stamina · ${attackHitChance(me, battle.enemy, attack)}% hit`),
+        isStunned(battle.enemy) ? h('span', { class: 'move-traits' }, 'Enemy is stunned: sure hit!') : null,
+        weak ? h('span', { class: 'move-traits' },
+          `Enemy weakness: ${RULES.weaknessMultiplier}× damage, +${RULES.weaknessHitBonus}% hit, +${RULES.weaknessCritBonus}% crit!`) : null,
         isPrime ? h('span', { class: 'move-traits' }, traits) : null,
+        isPrime && omegaProgress(run.attacks.find((held) => held.name === attack.name))
+          ? h('span', { class: 'move-traits' }, omegaProgress(run.attacks.find((held) => held.name === attack.name))) : null,
         isPrime && !spent ? h('span', { class: 'move-traits' }, boosted
           ? `Enemy just rested: +${bonusPercent}% damage!`
           : `+${bonusPercent}% damage if the enemy just rested`) : null);
@@ -499,10 +652,15 @@ function renderBattle() {
     }
   };
 
+  const omegaMode = GAME_MODES[run.mode].omegaBoss;
+  const waveLabel = omegaMode ? `Wave ${run.wave} / ${RULES.omegaBossWave}` : `Wave ${run.wave}`;
+  const subtitle = battle.enemy.isOmega ? `${battle.enemy.name} awaits. Win this and you win the game!`
+    : battle.enemy.isAlpha ? 'An alpha blocks the way!'
+      : `${GAME_MODES[run.mode].name} · Best: ${readBest(run.mode) || '–'}`;
   show(
     h('header', { class: 'battle-top' },
-      h('span', { class: 'wave' }, `Wave ${run.wave}`),
-      h('span', { class: 'muted' }, battle.enemy.isAlpha ? 'An alpha blocks the way!' : `Best: ${readBest() || '–'}`)),
+      h('span', { class: 'wave' }, waveLabel),
+      h('span', { class: `muted${battle.enemy.isOmega ? ' omega-warning' : ''}` }, subtitle)),
     h('section', { class: 'arena' },
       views.enemy.panel, views.enemy.stage,
       views.player.stage, views.player.panel),
@@ -576,10 +734,18 @@ const gearLabel = (gear) => (gear ? `${titleCase(gear.name)} (${gear.rarity})` :
 
 function renderVictory() {
   const beaten = battle.enemy.name;
-  const { healed, bonusReward } = finishBattle(run, battle);
+  const { healed, bonusReward, omegaUpgrade } = finishBattle(run, battle);
   saveBest(run.wave);
+  if (run.won) {
+    renderWin(beaten);
+    return;
+  }
   const lines = [`You beat ${beaten}.`];
   if (healed > 0) lines.push(`You recover ${healed} HP.`);
+  if (omegaUpgrade) {
+    const damage = attackAtLevel(attackDef(omegaUpgrade), OMEGA_LEVEL).damage;
+    lines.push(`★ ${RULES.omegaAfterPrimeKills} Prime kills! ${titleCase(omegaUpgrade)} is now Omega (${damage} damage, usable ${RULES.omegaUsesPerBattle}× per battle).`);
+  }
   const drop = rollAlphaDrop(battle.enemy, data.items);
   if (drop) {
     addToInventory(profile, drop.name);
@@ -625,7 +791,8 @@ function renderRewards(intro, picksLeft, foundGear = null) {
       h('header', { class: 'title small' },
         h('h1', {}, 'Wave cleared!'),
         h('p', {}, intro),
-        h('p', { class: 'muted' }, `HP ${run.hp}/${runMaxHp(run)} · Next: wave ${run.wave}`)),
+        h('p', { class: 'muted' }, `HP ${run.hp}/${runMaxHp(run)} · Next: wave ${run.wave}`),
+        isOmegaWave(run) ? h('p', { class: 'omega-warning' }, 'The Omega boss is next. Prepare well!') : null),
       foundGear ? h('section', { class: 'sheet gear-found' },
         h('h2', {}, `Found: ${gearLabel(foundGear)}`),
         h('p', {}, gearSummary(foundGear)),
@@ -645,9 +812,10 @@ function renderRewards(intro, picksLeft, foundGear = null) {
       h('button', { class: 'link', onClick: () => nextBattle() }, picksLeft > 1 ? 'Skip rewards' : 'Skip reward'),
       h('section', { class: 'sheet loadout' },
         h('h2', {}, 'Your attacks'),
-        h('ul', {}, run.attacks.map((attack) => h('li', {}, `${titleCase(attack.name)} (${heldLabel(attack)})`))),
+        h('ul', {}, run.attacks.map((attack) => h('li', {}, `${titleCase(attack.name)} (${heldLabel(attack)})`,
+          omegaProgress(attack) ? ` · ${omegaProgress(attack)}` : null))),
         h('p', { class: 'muted' }, run.equipment ? `Wearing: ${gearLabel(run.equipment)} — ${gearSummary(run.equipment)}` : 'Wearing: nothing'),
-        statBars(run.stats, run.character.stats)),
+        statBars(run.stats, run.character.stats, run.statCap)),
     );
   };
 
@@ -668,10 +836,40 @@ function renderGameOver(surrendered = false) {
       h('img', { src: run.character.picture, alt: '', class: 'fainted' }),
       h('h1', {}, 'Run over'),
       h('p', {}, `${run.character.name} ${surrendered ? 'surrendered to' : 'fell to'} ${battle.enemy.name} on wave ${run.wave}, after clearing ${cleared} ${cleared === 1 ? 'wave' : 'waves'}.`),
-      isRecord ? h('p', { class: 'best' }, 'New best run!') : h('p', { class: 'muted' }, `Best run: reached wave ${bestAtRunStart}`),
+      h('p', { class: 'muted' }, `Mode: ${GAME_MODES[run.mode].name}`),
+      isRecord ? h('p', { class: 'best' }, 'New best run!') : h('p', { class: 'muted' }, bestText(run.mode)),
       h('p', { class: 'earned' }, `+${plural(earned, 'point')} for ${plural(earned, 'kill')}. You now have ${profile.points}.`),
       h('ul', {}, run.attacks.map((attack) => h('li', {}, `${titleCase(attack.name)} (${heldLabel(attack)})`))),
       h('button', { class: 'primary', onClick: () => renderSelect(run.character) }, 'Try again')),
+  );
+}
+
+// --- Victory over the Omega boss ---
+
+function renderWin(beaten) {
+  const earned = awardRunPoints(profile, run);
+  const unlocked = claimOmegaRewards(profile, run);
+  saveProfile();
+  const prime = run.attacks.find((attack) => isPrimeLevel(attack.level));
+  const unlocks = [
+    unlocked.master
+      ? `★ ${unlocked.master} is now a Master: their stats can train up to ${RULES.masterStatCap} in every future run.`
+      : `${run.character.name} is already a Master.`,
+    unlocked.omegaAttack
+      ? `★ ${titleCase(unlocked.omegaAttack)} can now go Omega: in future runs, once it is Prime, it turns Omega after ${RULES.omegaAfterPrimeKills} Prime kills (${attackAtLevel(attackDef(unlocked.omegaAttack), OMEGA_LEVEL).damage} damage, ${RULES.omegaUsesPerBattle}× per battle).`
+      : prime ? `${titleCase(prime.name)} already has its Omega form unlocked.`
+        : 'You had no Prime attack, so no attack was upgraded. Win with one to unlock its Omega form.',
+  ];
+
+  show(
+    h('section', { class: 'sheet gameover win' },
+      h('img', { src: run.character.picture, alt: '' }),
+      h('h1', {}, 'You win!'),
+      h('p', {}, `${run.character.name} defeated ${beaten} on wave ${RULES.omegaBossWave}.`),
+      h('p', { class: 'earned' }, `+${plural(earned, 'point')} for ${plural(earned, 'kill')}. You now have ${profile.points}.`),
+      h('div', { class: 'unlocks' }, unlocks.map((line) => h('p', {}, line))),
+      h('ul', {}, run.attacks.map((attack) => h('li', {}, `${titleCase(attack.name)} (${heldLabel(attack)})`))),
+      h('button', { class: 'primary', onClick: () => renderSelect(run.character) }, 'Play again')),
   );
 }
 

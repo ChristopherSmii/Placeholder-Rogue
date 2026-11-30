@@ -4,9 +4,19 @@ export const SPECIAL = ['s', 'p', 'e', 'c', 'i', 'a', 'l'];
 export const MAX_ATTACKS = 3;
 export const MAX_BASE_LEVEL = 3;
 export const PRIME_LEVEL = 4;
+export const OMEGA_LEVEL = 5; // A Prime grows into this after enough kills, once beating the Omega boss unlocked it
+export const isPrimeLevel = (level) => level >= PRIME_LEVEL; // Prime and Omega share the Prime rules
 
 export const RULES = {
   statCap: 10,
+  masterStatCap: 12, // Characters that beat the Omega boss become Masters
+  omegaAfterPrimeKills: 5, // Finishing blows with an unlocked Prime before it turns Omega
+  omegaUsesPerBattle: 2, // A Prime works once per battle; its Omega form works this many times
+  masterBonusHp: 10, // Extra max HP for a Master with its status on
+  masterBonusStamina: 2, // Extra max stamina for a Master with its status on
+  stunnedHitChance: 100, // Attacks against a stunned character always land
+  weaknessHitBonus: 5, // Extra % chance to hit with the attack the target is weak to
+  weaknessCritBonus: 4, // Extra % crit chance with the attack the target is weak to
   hpBase: 20,
   hpPerEndurance: 3,
   staminaBase: 6,
@@ -34,10 +44,44 @@ export const RULES = {
   alphaExtraHpMin: 5,
   alphaExtraHpMax: 10,
   primeAfterRestMultiplier: 1.5, // Prime damage when the target's latest action was a rest
+  weaknessMultiplier: 1.5, // Damage from the attack a character is weak to
   equipmentDropChance: 30, // % chance any beaten enemy drops equipment
   alphaDropChance: 10, // % chance a beaten Alpha drops an item
   exhaustionStartsOnTurn: 20,
+  omegaBossWave: 30, // Omega Boss mode: this wave is the final boss
+  omegaHpMultiplier: 2, // The Omega boss has this many times the HP it would normally have
 };
+
+// `weaknesses: false` turns character weaknesses off; `omegaBoss` ends the run with a boss fight.
+export const GAME_MODES = {
+  sandbox: {
+    name: 'Sandbox',
+    description: 'Endless waves. Every character has a weakness.',
+    weaknesses: true,
+    omegaBoss: false,
+  },
+  legacy: {
+    name: 'Legacy',
+    description: 'Endless waves, the way the game was before weaknesses.',
+    weaknesses: false,
+    omegaBoss: false,
+  },
+  omega: {
+    name: 'Omega Boss',
+    description: `Sandbox rules, but wave ${RULES.omegaBossWave} is an Omega boss with ${RULES.omegaHpMultiplier}× health. Beat it to win.`,
+    weaknesses: true,
+    omegaBoss: true,
+  },
+};
+export const DEFAULT_MODE = 'sandbox';
+
+export function gameMode(mode) {
+  const found = GAME_MODES[mode];
+  if (!found) throw new Error(`Unknown game mode: ${mode}`);
+  return found;
+}
+
+export const isOmegaWave = (run) => gameMode(run.mode).omegaBoss && run.wave === RULES.omegaBossWave;
 
 export const STAT_INFO = {
   s: { name: 'Strength', effect: `+1 attack damage per ${RULES.strengthPerDamage} points` },
@@ -65,9 +109,11 @@ export const gearBonuses = (gear) => ({
   reduction: gear?.damageReduction ?? 0,
   hp: gear?.maxHealthBonus ?? 0,
 });
-export const runMaxHp = (run) => maxHp(run.stats) + gearBonuses(run.equipment).hp;
+export const masterHpBonus = (run) => (run.master ? RULES.masterBonusHp : 0);
+export const masterStaminaBonus = (run) => (run.master ? RULES.masterBonusStamina : 0);
+export const runMaxHp = (run) => maxHp(run.stats) + gearBonuses(run.equipment).hp + masterHpBonus(run);
 
-export const levelLabel = (level) => (level === PRIME_LEVEL ? 'Prime' : `Lv ${level}`);
+export const levelLabel = (level) => (level === OMEGA_LEVEL ? 'Omega' : level === PRIME_LEVEL ? 'Prime' : `Lv ${level}`);
 
 function pick(list, rng) {
   return list[Math.floor(rng() * list.length)];
@@ -82,11 +128,12 @@ function shuffled(list, rng) {
   return copy;
 }
 
-// What an attack does at a level. Prime deals damage as if it were one level past 3.
+// What an attack does at a level. Prime deals damage as if it were one level past 3, and
+// Omega one level past Prime: same extras as Prime, more damage, scaled by each attack's own growth.
 export function attackAtLevel(def, level) {
   const damage = def.startingDamage + def.damagePerLevel * (level - 1);
   const base = { name: def.name, level, damage };
-  if (level === PRIME_LEVEL) return { ...base, ...def.prime };
+  if (isPrimeLevel(level)) return { ...base, ...def.prime };
   return { ...base, staminaCost: def.staminaCost, timesHit: 1, lifeSteal: 0, addedShield: 0, stun: false };
 }
 
@@ -99,6 +146,7 @@ function createFighter(side, displayName, character, stats, attacks) {
     character,
     picture: character.picture,
     passive: character.passive ?? {},
+    weakness: character.weakness ?? null, // Name of the attack that hurts this fighter more
     stats,
     attacks,
     hp: maxHp(stats),
@@ -110,7 +158,8 @@ function createFighter(side, displayName, character, stats, attacks) {
     stunned: false,
     stunImmune: false,
     bonusDamage: 0,
-    primeSpent: false, // A Prime attack works once per battle.
+    primeUses: 0,
+    primeSpent: false, // Set once the Prime (or Omega) attack has no uses left this battle.
     lastAction: null,
   };
 }
@@ -140,12 +189,14 @@ export function createEnemy(character, attackDefs, wave, rng = Math.random) {
 function createPlayerFighter(run, attackDefs) {
   const attacks = run.attacks.flatMap(({ name, level }) => {
     const def = attackDefs.find((candidate) => candidate.name === name);
-    const levels = level === PRIME_LEVEL ? [MAX_BASE_LEVEL, PRIME_LEVEL] : [level];
+    const levels = isPrimeLevel(level) ? [MAX_BASE_LEVEL, level] : [level];
     return levels.map((usableLevel) => attackAtLevel(def, usableLevel));
   });
   const fighter = createFighter('player', run.character.name, run.character, { ...run.stats }, attacks);
   fighter.gear = gearBonuses(run.equipment);
-  fighter.maxHp += fighter.gear.hp;
+  fighter.maxHp += fighter.gear.hp + masterHpBonus(run);
+  fighter.maxStamina += masterStaminaBonus(run);
+  fighter.stamina = fighter.maxStamina;
   fighter.hp = run.hp;
   return fighter;
 }
@@ -154,13 +205,23 @@ export function pickWildCharacter(characters, rng = Math.random) {
   return pick(characters, rng); // Any character can appear, including the player's own.
 }
 
+// The Omega boss is whatever this wave would have sent, with its health multiplied.
+function makeOmega(enemy) {
+  enemy.name = `Omega ${enemy.character.name}`;
+  enemy.maxHp *= RULES.omegaHpMultiplier;
+  enemy.hp = enemy.maxHp;
+  enemy.isOmega = true;
+}
+
 export function startBattle(run, enemyCharacter, attackDefs, rng = Math.random) {
-  return {
-    player: createPlayerFighter(run, attackDefs),
-    enemy: createEnemy(enemyCharacter, attackDefs, run.wave, rng),
-    winner: null,
-    turn: 0,
-  };
+  const player = createPlayerFighter(run, attackDefs);
+  const enemy = createEnemy(enemyCharacter, attackDefs, run.wave, rng);
+  if (isOmegaWave(run)) makeOmega(enemy);
+  if (!gameMode(run.mode).weaknesses) {
+    player.weakness = null;
+    enemy.weakness = null;
+  }
+  return { player, enemy, winner: null, turn: 0, killedBy: null };
 }
 
 // The player wins agility ties.
@@ -169,8 +230,11 @@ export function turnOrder(battle) {
   return player.stats.a >= enemy.stats.a ? [player, enemy] : [enemy, player];
 }
 
+// How many times a Prime-tier attack can be used in one battle.
+export const primeUsesPerBattle = (level) => (level === OMEGA_LEVEL ? RULES.omegaUsesPerBattle : 1);
+
 export const canUseAttack = (fighter, attack) =>
-  attack.staminaCost <= fighter.stamina && !(attack.level === PRIME_LEVEL && fighter.primeSpent);
+  attack.staminaCost <= fighter.stamina && !(isPrimeLevel(attack.level) && fighter.primeSpent);
 
 // True when the player's Prime would get the bonus if used this turn. A slower player can't
 // know yet, because the enemy still has to act first.
@@ -191,15 +255,36 @@ export function chooseEnemyAction(enemy, target, rng = Math.random) {
 // --- Turn resolution ---
 
 function snapshot(battle) {
-  const view = ({ hp, maxHp: max, stamina, maxStamina: maxSt, shield, stunned, primeSpent }) =>
-    ({ hp, maxHp: max, stamina, maxStamina: maxSt, shield, stunned, primeSpent });
+  const view = (fighter) => {
+    const { hp, maxHp: max, stamina, maxStamina: maxSt, shield, primeSpent } = fighter;
+    return { hp, maxHp: max, stamina, maxStamina: maxSt, shield, stunned: isStunned(fighter), primeSpent };
+  };
   return { player: view(battle.player), enemy: view(battle.enemy) };
 }
 
-function computeDamage(actor, attack, isCrit, afterRest) {
+// Every character is weak to one attack, at any level, whoever uses it.
+export const hitsWeakness = (target, attack) => target.weakness != null && target.weakness === attack.name;
+
+// A character counts as stunned from the moment a stun lands until it acts again, so the
+// stunner always gets one attack in while the target is helpless, whoever moves first.
+export const isStunned = (fighter) => fighter.stunned || fighter.lastAction === 'stunned';
+
+// The chance this attack lands on this target: certain on a stunned target, and a little
+// better with the attack the target is weak to.
+export function attackHitChance(actor, target, attack) {
+  if (isStunned(target)) return RULES.stunnedHitChance;
+  const base = hitChance(actor.stats, target.stats, target.gear.dodge);
+  return hitsWeakness(target, attack) ? Math.min(100, base + RULES.weaknessHitBonus) : base;
+}
+
+export const attackCritChance = (actor, target, attack) =>
+  critChance(actor.stats) + (hitsWeakness(target, attack) ? RULES.weaknessCritBonus : 0);
+
+function computeDamage(actor, attack, isCrit, afterRest, weak) {
   let damage = attack.damage + Math.floor(actor.stats.s / RULES.strengthPerDamage) + actor.bonusDamage;
   if (actor.passive.lowHpDamage && actor.hp * 2 <= actor.maxHp) damage += actor.passive.lowHpDamage;
   if (afterRest) damage = Math.ceil(damage * RULES.primeAfterRestMultiplier);
+  if (weak) damage = Math.ceil(damage * RULES.weaknessMultiplier);
   return isCrit ? Math.ceil(damage * RULES.critMultiplier) : damage;
 }
 
@@ -210,30 +295,35 @@ function heal(fighter, amount) {
 }
 
 function performAttack(battle, actor, target, attack, rng, emit) {
-  const isPrime = attack.level === PRIME_LEVEL;
+  const isPrime = isPrimeLevel(attack.level);
   const afterRest = isPrime && target.lastAction === 'rest';
   actor.stamina -= attack.staminaCost;
-  if (isPrime) actor.primeSpent = true;
-  emit({ type: 'use', actor: actor.side, text: `${actor.name} uses ${isPrime ? 'Prime ' : ''}${attack.name}!` });
+  if (isPrime) {
+    actor.primeUses += 1;
+    actor.primeSpent = actor.primeUses >= primeUsesPerBattle(attack.level);
+  }
+  emit({ type: 'use', actor: actor.side, text: `${actor.name} uses ${isPrime ? `${levelLabel(attack.level)} ` : ''}${attack.name}!` });
   if (afterRest) emit({ type: 'info', text: `${target.name} was resting, so it hits harder!` });
+  const weak = hitsWeakness(target, attack);
+  if (weak) emit({ type: 'info', text: `${target.name} is weak to ${attack.name}!` });
 
   const lifeSteal = attack.lifeSteal + (actor.passive.lifeSteal ?? 0);
   let landed = false;
 
   for (let i = 0; i < attack.timesHit && target.hp > 0 && actor.hp > 0; i++) {
-    if (rng() * 100 >= hitChance(actor.stats, target.stats, target.gear.dodge)) {
+    if (rng() * 100 >= attackHitChance(actor, target, attack)) {
       emit({ type: 'miss', target: target.side, text: `${actor.name} misses!` });
       continue;
     }
     landed = true;
-    const isCrit = rng() * 100 < critChance(actor.stats);
-    const reduced = computeDamage(actor, attack, isCrit, afterRest) - (target.passive.damageReduction ?? 0) - target.gear.reduction;
+    const isCrit = rng() * 100 < attackCritChance(actor, target, attack);
+    const reduced = computeDamage(actor, attack, isCrit, afterRest, weak) - (target.passive.damageReduction ?? 0) - target.gear.reduction;
     const damage = Math.max(1, reduced);
     const absorbed = Math.min(target.shield, damage);
     target.shield -= absorbed;
     target.hp = Math.max(0, target.hp - (damage - absorbed));
     emit({
-      type: 'hit', target: target.side, amount: damage, crit: isCrit,
+      type: 'hit', target: target.side, amount: damage, crit: isCrit, weak,
       text: `${isCrit ? 'Critical hit! ' : ''}${target.name} takes ${damage} damage${absorbed ? ` (${absorbed} blocked)` : ''}.`,
     });
 
@@ -242,6 +332,7 @@ function performAttack(battle, actor, target, attack, rng, emit) {
       if (healed) emit({ type: 'heal', target: actor.side, amount: healed, text: `${actor.name} steals ${healed} HP.` });
     }
     // Spines don't fire on a killing blow, so a battle can never end in a double KO.
+    if (target.hp === 0) battle.killedBy = { side: actor.side, name: attack.name, level: attack.level };
     if (target.hp > 0 && target.passive.thorns) {
       actor.hp = Math.max(0, actor.hp - target.passive.thorns);
       emit({
@@ -351,19 +442,42 @@ export function runTurn(battle, playerAction, rng = Math.random) {
 
 // --- Runs and rewards ---
 
+// Masters train past the normal stat limit.
+// Masters can switch their status off for a run, which brings back the normal limit.
+export const statCapFor = (profile, character, useMaster = true) =>
+  (useMaster && profile && isMaster(profile, character) ? RULES.masterStatCap : RULES.statCap);
+
 // A character's stats for a run after consuming items. Each item gives +1 to its stat, up to the cap.
-export function boostedStats(character, consumedItems = []) {
+export function boostedStats(character, consumedItems = [], cap = RULES.statCap) {
   const stats = { ...character.stats };
-  for (const { stat } of consumedItems) stats[stat] = Math.min(RULES.statCap, stats[stat] + 1);
+  for (const { stat } of consumedItems) stats[stat] = Math.min(cap, stats[stat] + 1);
   return stats;
 }
 
-export function newRun(character, startingAttackNames, consumedItems = []) {
-  const stats = boostedStats(character, consumedItems);
+// A random character and random starting attacks, for jumping straight into a run.
+export function randomLoadout(characters, attackDefs, attackCount, rng = Math.random) {
   return {
+    character: pick(characters, rng),
+    attackNames: shuffled(attackDefs, rng).slice(0, attackCount).map((def) => def.name),
+  };
+}
+
+// `profile` brings in what earlier Omega wins unlocked: Master status and Omega attacks.
+// `useMaster: false` plays a Master character without its Master status.
+export function newRun(character, startingAttackNames, consumedItems = [], mode = DEFAULT_MODE, profile = null, useMaster = true) {
+  gameMode(mode); // Rejects unknown modes
+  const statCap = statCapFor(profile, character, useMaster);
+  const stats = boostedStats(character, consumedItems, statCap);
+  const master = statCap === RULES.masterStatCap;
+  return {
+    mode,
+    won: false, // Set when the Omega boss falls
+    master, // Master status on: higher stat limit, extra HP and stamina
+    statCap,
+    omegaAttacks: [...(profile?.omegaAttacks ?? [])],
     character,
     stats,
-    hp: maxHp(stats),
+    hp: maxHp(stats) + (master ? RULES.masterBonusHp : 0),
     attacks: startingAttackNames.map((name) => ({ name, level: 1 })),
     wave: 1,
     primeUsed: false,
@@ -371,14 +485,31 @@ export function newRun(character, startingAttackNames, consumedItems = []) {
   };
 }
 
-// Banks a won battle and moves on to the next wave.
+export const canGoOmega = (run, attack) => attack.level === PRIME_LEVEL && (run.omegaAttacks ?? []).includes(attack.name);
+
+// Counts a finishing blow from the player's Prime. An unlocked Prime turns Omega on its last
+// needed kill. Returns the attack's name when that happens.
+function countPrimeKill(run, battle) {
+  const blow = battle.killedBy;
+  if (blow?.side !== 'player' || blow.level !== PRIME_LEVEL) return null;
+  const held = run.attacks.find((attack) => attack.name === blow.name && attack.level === PRIME_LEVEL);
+  if (!held) return null;
+  held.primeKills = (held.primeKills ?? 0) + 1;
+  if (!canGoOmega(run, held) || held.primeKills < RULES.omegaAfterPrimeKills) return null;
+  held.level = OMEGA_LEVEL;
+  return held.name;
+}
+
+// Banks a won battle and moves on to the next wave. Beating the Omega boss wins the run.
 export function finishBattle(run, battle, rng = Math.random) {
+  if (battle.enemy.isOmega) run.won = true;
+  const omegaUpgrade = countPrimeKill(run, battle);
   const max = runMaxHp(run);
   const percent = RULES.healAfterWin + run.stats.c * RULES.healPerCharisma;
   const healed = Math.min(max - battle.player.hp, Math.ceil(max * percent / 100));
   run.hp = battle.player.hp + healed;
   run.wave += 1;
-  return { healed, bonusReward: rng() * 100 < run.stats.i * RULES.bonusRewardPerIntelligence };
+  return { healed, omegaUpgrade, bonusReward: rng() * 100 < run.stats.i * RULES.bonusRewardPerIntelligence };
 }
 
 export function rewardChoiceCount(run) {
@@ -390,6 +521,7 @@ export function rollRewards(run, attackDefs, rng = Math.random) {
   const known = new Set(run.attacks.map((attack) => attack.name));
   const rewards = [];
   const choices = rewardChoiceCount(run);
+  const statCap = run.statCap ?? RULES.statCap;
 
   const primeTarget = run.primeUsed ? -1 : run.attacks.findIndex((attack) => attack.level === MAX_BASE_LEVEL);
   if (primeTarget >= 0) rewards.push({ type: 'prime', index: primeTarget, name: run.attacks[primeTarget].name });
@@ -399,7 +531,7 @@ export function rollRewards(run, attackDefs, rng = Math.random) {
       .map((attack, index) => ({ type: 'upgrade', index, name: attack.name, level: attack.level + 1 }))
       .filter((reward) => reward.level <= MAX_BASE_LEVEL),
     learn: attackDefs.filter((def) => !known.has(def.name)).map((def) => ({ type: 'learn', name: def.name })),
-    stat: SPECIAL.filter((stat) => run.stats[stat] < RULES.statCap).map((stat) => ({ type: 'stat', stat })),
+    stat: SPECIAL.filter((stat) => run.stats[stat] < statCap).map((stat) => ({ type: 'stat', stat })),
     heal: run.hp < runMaxHp(run) ? [{ type: 'heal' }] : [],
   };
 
@@ -450,7 +582,27 @@ export function normalizeProfile(raw) {
     if (Number.isInteger(count) && count > 0) inventory[name] = count;
   }
   const points = Number.isInteger(raw?.points) && raw.points > 0 ? raw.points : 0;
-  return { points, inventory };
+  const names = (list) => (Array.isArray(list) ? [...new Set(list.filter((name) => typeof name === 'string'))] : []);
+  return { points, inventory, masters: names(raw?.masters), omegaAttacks: names(raw?.omegaAttacks) };
+}
+
+export const isMaster = (profile, character) => profile.masters.includes(character.name);
+export const hasOmegaAttack = (profile, attackName) => profile.omegaAttacks.includes(attackName);
+
+// Beating the Omega boss makes the character a Master and unlocks Omega for the Prime attack
+// held at the time. Returns only what is new, so a repeat win doesn't announce it twice.
+export function claimOmegaRewards(profile, run) {
+  const prime = run.attacks.find((attack) => isPrimeLevel(attack.level));
+  const rewards = { master: null, omegaAttack: null };
+  if (!isMaster(profile, run.character)) {
+    profile.masters.push(run.character.name);
+    rewards.master = run.character.name;
+  }
+  if (prime && !hasOmegaAttack(profile, prime.name)) {
+    profile.omegaAttacks.push(prime.name);
+    rewards.omegaAttack = prime.name;
+  }
+  return rewards;
 }
 
 export const ownedCount = (profile, itemName) => profile.inventory[itemName] ?? 0;

@@ -8,7 +8,7 @@
 			"staminaCost":"4",
 			"timesHit":"2",
 			"lifeSteal":"0",
-			"addedShield":"0",
+			"addedShield":"1",
 			"stun":true
 		}
 	},
@@ -34,7 +34,7 @@
 			"staminaCost":"5",
 			"timesHit":"1",
 			"lifeSteal":"0",
-			"addedShield":"3",
+			"addedShield":"5",
 			"stun":true
 		}
 	},
@@ -46,7 +46,7 @@
 		"prime":{
 			"staminaCost":"7",
 			"timesHit":"1",
-			"lifeSteal":"0",
+			"lifeSteal":"10",
 			"addedShield":"0",
 			"stun":true
 		}
@@ -86,7 +86,7 @@
 			"staminaCost":"4",
 			"timesHit":"1",
 			"lifeSteal":"0",
-			"addedShield":"10",
+			"addedShield":"12",
 			"stun":false
 		}
 	},
@@ -96,11 +96,11 @@
 		"damagePerLevel":"2",
 		"staminaCost":"4",
 		"prime":{
-			"staminaCost":"6",
+			"staminaCost":"8",
 			"timesHit":"2",
 			"lifeSteal":"0",
 			"addedShield":"0",
-			"stun":false
+			"stun":true
 		}
 	}
 ]
