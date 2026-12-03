@@ -40,5 +40,28 @@
 		"stat":"l",
 		"price":5,
 		"description":"Technically you should eat it."
+	},
+	{
+		"name":"Vampirism",
+		"stat":"s",
+		"effect":{
+			"lifeSteal":"10",
+			"startBattleShield":"0",
+			"stunChance":"0"
+		},
+		"price":100,
+		"description":"Endless thirst takes root inside you."
+	},
+	{
+		"name":"Resistance",
+		"stat":"e",
+		"effect":{
+			"lifeSteal":"0",
+			"startBattleShield":"2",
+			"stunChance":"0"
+		},
+		"price":50,
+		"description":"You stop feeling your skin."
 	}
+	
 ]

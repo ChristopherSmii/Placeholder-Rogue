@@ -12,6 +12,8 @@
   --shield: #2f6fb0;
   --accent: #ffe27a;
   --prime: #8a3fa8;
+  --bloody: #a3122a;
+  --sick: #4f7a1f;
   --wobble: 14px 18px 12px 20px / 18px 12px 20px 14px;
   --wobble-alt: 20px 12px 18px 14px / 12px 20px 14px 18px;
   --shadow: 3px 4px 0 var(--ink);
@@ -198,6 +200,8 @@ summary { cursor: pointer; text-decoration: underline; }
 .attack-name { font-size: 1.35rem; }
 .attack-meta { font-size: 1.05rem; }
 .attack-prime { color: var(--prime); font-size: 1rem; }
+.attack-bloody { color: var(--bloody); font-size: 1rem; }
+.attack-sick { color: var(--sick); font-size: 1rem; }
 
 .sticky-action {
   position: sticky;
@@ -276,7 +280,29 @@ summary { cursor: pointer; text-decoration: underline; }
 
 .badge.shield { background: var(--shield); }
 .badge.stun { background: var(--prime); }
+.badge.sick { background: var(--sick); }
+.badge.bloody { background: var(--bloody); }
+.badge.bloody.spent, .badge.sick.spent { color: var(--ink); background: var(--rule); }
 .badge.weak { color: var(--ink); background: transparent; border: 1.5px dashed var(--ink); }
+
+/* Hover (or keyboard focus) tip, e.g. on the Sick badge. */
+.has-tip { position: relative; cursor: help; }
+.has-tip:hover::after, .has-tip:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: 240px;
+  padding: 6px 10px;
+  color: var(--sheet);
+  font-size: 0.95rem;
+  line-height: 1.25;
+  white-space: normal;
+  background: var(--ink);
+  border-radius: 8px;
+}
 .move.weak-hit { border-style: dashed; border-width: 2.5px; }
 
 .bar {
@@ -304,7 +330,7 @@ summary { cursor: pointer; text-decoration: underline; }
 .bar.stamina .fill { background: var(--stamina); }
 
 .log {
-  height: 96px;
+  height: 128px;
   margin-bottom: 12px;
   padding: 8px 12px;
   overflow-y: auto;
@@ -348,6 +374,12 @@ kbd {
 
 .move.prime:disabled { border-width: 2.5px; }
 .move.boosted { background: var(--accent); }
+.move.bloody { border-color: var(--bloody); border-width: 3.5px; }
+.move.bloody .move-level, .move.bloody .move-traits { color: var(--bloody); }
+.move.bloody:disabled { border-width: 2.5px; }
+.move.sick { border-color: var(--sick); border-width: 3.5px; }
+.move.sick .move-level, .move.sick .move-traits { color: var(--sick); }
+.move.sick:disabled { border-width: 2.5px; }
 .badge.prime { background: var(--prime); }
 .badge.prime.spent { color: var(--ink); background: var(--rule); }
 
@@ -376,6 +408,7 @@ kbd {
 
 .float.damage { color: var(--hp-low); }
 .float.crit { color: var(--prime); font-size: 2.6rem; }
+.float.sick { color: var(--sick); font-size: 2.2rem; }
 .float.heal { color: var(--hp); }
 .float.shield { color: var(--shield); }
 .float.miss { color: var(--muted); }
@@ -411,6 +444,10 @@ kbd {
 .reward-title { font-family: var(--font-title); font-size: 1.6rem; line-height: 1.1; }
 .reward.prime { background: var(--accent); border-color: var(--prime); border-width: 3.5px; }
 .reward.prime .reward-kicker { color: var(--prime); font-weight: 700; }
+.reward.bloody { background: var(--accent); border-color: var(--bloody); border-width: 3.5px; }
+.reward.bloody .reward-kicker { color: var(--bloody); font-weight: 700; }
+.reward.sick { background: var(--accent); border-color: var(--sick); border-width: 3.5px; }
+.reward.sick .reward-kicker { color: var(--sick); font-weight: 700; }
 
 .loadout { display: grid; gap: 8px; max-width: 420px; }
 
@@ -499,7 +536,7 @@ kbd {
   .menu { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .move { padding: 6px 8px; }
   .move-meta, .move-traits { font-size: 0.9rem; }
-  .log { height: 78px; }
+  .log { height: 100px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

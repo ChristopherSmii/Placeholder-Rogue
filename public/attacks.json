@@ -10,6 +10,21 @@
 			"lifeSteal":"0",
 			"addedShield":"1",
 			"stun":true
+		},
+		"bloody":{
+			"staminaCost":"3",
+			"timesHit":"1",
+			"lifeSteal":"60",
+			"addedShield":"3",
+			"stun":false
+		},
+		"sick":{
+			"staminaCost":"2",
+			"timesHit":"1",
+			"hitChanceDebuff":"20",
+			"damagePerRound":"0",
+			"stun":true,
+			"rounds":"1"
 		}
 	},
 	{
@@ -23,11 +38,26 @@
 			"lifeSteal":"0",
 			"addedShield":"0",
 			"stun":false
+		},
+		"bloody":{
+			"staminaCost":"3",
+			"timesHit":"2",
+			"lifeSteal":"40",
+			"addedShield":"0",
+			"stun":false
+		},
+		"sick":{
+			"staminaCost":"2",
+			"timesHit":"2",
+			"hitChanceDebuff":"50",
+			"damagePerRound":"0",
+			"rounds":"1",
+			"stun":false
 		}
 	},
 	{
 		"name":"kick",
-		"startingDamage":"3",
+		"startingDamage":"4",
 		"damagePerLevel":"1",
 		"staminaCost":"3",
 		"prime":{
@@ -36,18 +66,48 @@
 			"lifeSteal":"0",
 			"addedShield":"5",
 			"stun":true
+		},
+		"bloody":{
+			"staminaCost":"4",
+			"timesHit":"1",
+			"lifeSteal":"40",
+			"addedShield":"3",
+			"stun":true
+		},
+		"sick":{
+			"staminaCost":"3",
+			"timesHit":"1",
+			"hitChanceDebuff":"20",
+			"damagePerRound":"1",
+			"rounds":"3",
+			"stun":true
 		}
 	},
 	{
 		"name":"haymaker",
-		"startingDamage":"4",
-		"damagePerLevel":"2",
+		"startingDamage":"6",
+		"damagePerLevel":"3",
 		"staminaCost":"5",
 		"prime":{
 			"staminaCost":"7",
 			"timesHit":"1",
-			"lifeSteal":"10",
+			"lifeSteal":"20",
 			"addedShield":"0",
+			"stun":true
+		},
+		"bloody":{
+			"staminaCost":"6",
+			"timesHit":"1",
+			"lifeSteal":"80",
+			"addedShield":"4",
+			"stun":false
+		},
+		"sick":{
+			"staminaCost":"6",
+			"timesHit":"1",
+			"hitChanceDebuff":"0",
+			"damagePerRound":"3",
+			"rounds":"3",
 			"stun":true
 		}
 	},
@@ -62,11 +122,26 @@
 			"lifeSteal":"100",
 			"addedShield":"0",
 			"stun":false
+		},
+		"bloody":{
+			"staminaCost":"4",
+			"timesHit":"1",
+			"lifeSteal":"200",
+			"addedShield":"0",
+			"stun":false
+		},
+		"sick":{
+			"staminaCost":"3",
+			"timesHit":"1",
+			"hitChanceDebuff":"10",
+			"damagePerRound":"4",
+			"rounds":"2",
+			"stun":false
 		}
 	},
 	{
 		"name":"slash",
-		"startingDamage":"3",
+		"startingDamage":"4",
 		"damagePerLevel":"1",
 		"staminaCost":"3",
 		"prime":{
@@ -75,11 +150,26 @@
 			"lifeSteal":"25",
 			"addedShield":"0",
 			"stun":false
+		},
+		"bloody":{
+			"staminaCost":"4",
+			"timesHit":"1",
+			"lifeSteal":"120",
+			"addedShield":"2",
+			"stun":false
+		},
+		"sick":{
+			"staminaCost":"7",
+			"timesHit":"1",
+			"hitChanceDebuff":"10",
+			"damagePerRound":"5",
+			"rounds":"5",
+			"stun":false
 		}
 	},
 	{
 		"name":"shield bash",
-		"startingDamage":"2",
+		"startingDamage":"3",
 		"damagePerLevel":"1",
 		"staminaCost":"3",
 		"prime":{
@@ -88,11 +178,26 @@
 			"lifeSteal":"0",
 			"addedShield":"12",
 			"stun":false
+		},
+		"bloody":{
+			"staminaCost":"4",
+			"timesHit":"1",
+			"lifeSteal":"45",
+			"addedShield":"10",
+			"stun":false
+		},
+		"sick":{
+			"staminaCost":"5",
+			"timesHit":"1",
+			"hitChanceDebuff":"80",
+			"damagePerRound":"0",
+			"rounds":"2",
+			"stun":true
 		}
 	},
 	{
 		"name":"headbutt",
-		"startingDamage":"3",
+		"startingDamage":"5",
 		"damagePerLevel":"2",
 		"staminaCost":"4",
 		"prime":{
@@ -100,6 +205,49 @@
 			"timesHit":"2",
 			"lifeSteal":"0",
 			"addedShield":"0",
+			"stun":true
+		},
+		"bloody":{
+			"staminaCost":"6",
+			"timesHit":"1",
+			"lifeSteal":"40",
+			"addedShield":"3",
+			"stun":true
+		},
+		"sick":{
+			"staminaCost":"6",
+			"timesHit":"1",
+			"hitChanceDebuff":"100",
+			"damagePerRound":"0",
+			"rounds":"2",
+			"stun":true
+		}
+	},
+	{
+		"name":"body slam",
+		"startingDamage":"4",
+		"damagePerLevel":"1",
+		"staminaCost":"3",
+		"prime":{
+			"staminaCost":"5",
+			"timesHit":"1",
+			"lifeSteal":"0",
+			"addedShield":"8",
+			"stun":true
+		},
+		"bloody":{
+			"staminaCost":"4",
+			"timesHit":"1",
+			"lifeSteal":"20",
+			"addedShield":"8",
+			"stun":false
+		},
+		"sick":{
+			"staminaCost":"5",
+			"timesHit":"1",
+			"hitChanceDebuff":"30",
+			"damagePerRound":"0",
+			"rounds":"4",
 			"stun":true
 		}
 	}

@@ -6,6 +6,13 @@ export const MAX_BASE_LEVEL = 3;
 export const PRIME_LEVEL = 4;
 export const OMEGA_LEVEL = 5; // A Prime grows into this after enough kills, once beating the Omega boss unlocked it
 export const isPrimeLevel = (level) => level >= PRIME_LEVEL; // Prime and Omega share the Prime rules
+// A Bloody attack is a second special form, unlocked by beating the Vampire boss. It sits on a Lv 3
+// attack (flag `bloody` on the held attack), has its own once-per-battle use, and is never the Prime.
+export const BLOODY_USES_PER_BATTLE = 1;
+// A Sick attack is a third special form, unlocked by beating the Swamp boss, with the same rules as
+// Bloody (flag `sick`, Lv 3 damage, once per battle, one per run, never on the Prime or the Bloody attack).
+// A landed Sick hit makes the target sick for `rounds` of its own turns: at the start of each it takes
+// `damagePerRound` (shields don't help), and its attacks that turn lose `hitChanceDebuff`% chance to hit.
 
 export const RULES = {
   statCap: 10,
@@ -50,15 +57,29 @@ export const RULES = {
   exhaustionStartsOnTurn: 20,
   omegaBossWave: 30, // Omega Boss mode: this wave is the final boss
   omegaHpMultiplier: 2, // The Omega boss has this many times the HP it would normally have
+  vampireLifeSteal: 10, // Grand Vampire mode: % of damage every enemy heals back
+  jungleDamageReduction: 1, // Jungle mode: damage every enemy shrugs off per hit
+  jungleBossDamageReduction: 3, // Jungle mode: the same for the Jungle boss
+  enemyFormsAfterWave: 20, // Every mode but Legacy: past this wave, enemies can carry a Bloody or Sick move
+  enemyFormChance: 25, // % chance a non-Alpha enemy gets one then (Alphas always do)
+  swampHpRegen: 2, // Swamp raid mode: HP every enemy recovers at the end of each turn
+  swampBossExtraDamageReduction: 1, // Swamp raid mode: the Swamp boss's damage reduction on top of a normal enemy's
+  toughDamageReduction: 1, // A Tough character (beat the Jungle boss) with the buff on takes this much less per hit
 };
 
-// `weaknesses: false` turns character weaknesses off; `omegaBoss` ends the run with a boss fight.
+// `weaknesses: false` turns character weaknesses off; `omegaBoss` ends the run with a boss fight,
+// named `${bossTitle} ${character}`. `bossUnlock` is what beating it unlocks for the held Prime
+// ('omega', 'bloody', 'sick', 'tough', or none: Master only). `enemyLifeSteal` gives every enemy that % of
+// lifesteal. `enemyDamageReduction` / `bossDamageReduction` take that much off every hit they receive.
+// `enemyHpRegen` heals every enemy that much at the end of each turn. Past `enemyFormsAfterWave`,
+// enemies may get a Bloody or Sick move (Alphas always do); every mode but Legacy sets it.
 export const GAME_MODES = {
   sandbox: {
     name: 'Sandbox',
-    description: 'Endless waves. Every character has a weakness.',
+    description: `Endless waves. Every character has a weakness.`,
     weaknesses: true,
     omegaBoss: false,
+    enemyFormsAfterWave: RULES.enemyFormsAfterWave,
   },
   legacy: {
     name: 'Legacy',
@@ -71,6 +92,40 @@ export const GAME_MODES = {
     description: `Sandbox rules, but wave ${RULES.omegaBossWave} is an Omega boss with ${RULES.omegaHpMultiplier}× health. Beat it to win.`,
     weaknesses: true,
     omegaBoss: true,
+    enemyFormsAfterWave: RULES.enemyFormsAfterWave,
+    bossUnlock: 'omega',
+  },
+  vampire: {
+    name: 'Grand Vampire',
+    description: `Every enemy has ${RULES.vampireLifeSteal}% lifesteal, and wave ${RULES.omegaBossWave} is a Vampire boss with ${RULES.omegaHpMultiplier}× health. Beat it to win.`,
+    weaknesses: true,
+    omegaBoss: true,
+    enemyFormsAfterWave: RULES.enemyFormsAfterWave,
+    bossTitle: 'Vampire',
+    bossUnlock: 'bloody',
+    enemyLifeSteal: RULES.vampireLifeSteal,
+  },
+  jungle: {
+    name: 'Jungle',
+    description: `Every enemy takes ${RULES.jungleDamageReduction} less damage per hit, and wave ${RULES.omegaBossWave} is a Jungle boss with ${RULES.omegaHpMultiplier}× health and ${RULES.jungleBossDamageReduction} damage reduction. Beat it to become Tough.`,
+    weaknesses: true,
+    omegaBoss: true,
+    enemyFormsAfterWave: RULES.enemyFormsAfterWave,
+    bossTitle: 'Jungle',
+    bossUnlock: 'tough',
+    enemyDamageReduction: RULES.jungleDamageReduction,
+    bossDamageReduction: RULES.jungleBossDamageReduction,
+  },
+  swamp: {
+    name: 'Swamp raid',
+    description: `Every enemy recovers ${RULES.swampHpRegen} HP each turn, and wave ${RULES.omegaBossWave} is a Swamp boss with ${RULES.omegaHpMultiplier}× health and ${RULES.swampBossExtraDamageReduction} damage reduction. Beat it to unlock Sick attacks.`,
+    weaknesses: true,
+    omegaBoss: true,
+    enemyFormsAfterWave: RULES.enemyFormsAfterWave,
+    bossTitle: 'Swamp',
+    bossUnlock: 'sick',
+    enemyHpRegen: RULES.swampHpRegen,
+    bossDamageReduction: RULES.swampBossExtraDamageReduction,
   },
 };
 export const DEFAULT_MODE = 'sandbox';
@@ -80,6 +135,8 @@ export function gameMode(mode) {
   if (!found) throw new Error(`Unknown game mode: ${mode}`);
   return found;
 }
+
+export const bossTitle = (mode) => gameMode(mode).bossTitle ?? 'Omega';
 
 export const isOmegaWave = (run) => gameMode(run.mode).omegaBoss && run.wave === RULES.omegaBossWave;
 
@@ -109,10 +166,13 @@ export const gearBonuses = (gear) => ({
   reduction: gear?.damageReduction ?? 0,
   hp: gear?.maxHealthBonus ?? 0,
 });
+// Tough works on its own, with or without Master status.
+export const toughReduction = (run) => (run.tough ? RULES.toughDamageReduction : 0);
 export const masterHpBonus = (run) => (run.master ? RULES.masterBonusHp : 0);
 export const masterStaminaBonus = (run) => (run.master ? RULES.masterBonusStamina : 0);
 export const runMaxHp = (run) => maxHp(run.stats) + gearBonuses(run.equipment).hp + masterHpBonus(run);
 
+export const attackLabel = (attack) => (attack.bloody ? 'Bloody' : attack.sick ? 'Sick' : levelLabel(attack.level));
 export const levelLabel = (level) => (level === OMEGA_LEVEL ? 'Omega' : level === PRIME_LEVEL ? 'Prime' : `Lv ${level}`);
 
 function pick(list, rng) {
@@ -135,6 +195,21 @@ export function attackAtLevel(def, level) {
   const base = { name: def.name, level, damage };
   if (isPrimeLevel(level)) return { ...base, ...def.prime };
   return { ...base, staminaCost: def.staminaCost, timesHit: 1, lifeSteal: 0, addedShield: 0, stun: false };
+}
+
+// Bloody deals the same damage as the Lv 3 attack, with its own stamina cost and extras from the
+// "bloody" block. It keeps level 3 so it never counts as a Prime (no shared uses, no rest bonus, no Omega).
+export function bloodyAttack(def) {
+  return { ...attackAtLevel(def, MAX_BASE_LEVEL), ...def.bloody, bloody: true };
+}
+
+// Sick deals the Lv 3 damage too; its stamina cost, hits and sickness come from the "sick" block.
+export function sickAttack(def) {
+  const { hitChanceDebuff, damagePerRound, rounds, ...rest } = def.sick;
+  return {
+    ...attackAtLevel(def, MAX_BASE_LEVEL), ...rest, sick: true,
+    sickness: { hitChanceDebuff, damagePerRound, rounds },
+  };
 }
 
 // --- Fighters ---
@@ -160,6 +235,13 @@ function createFighter(side, displayName, character, stats, attacks) {
     bonusDamage: 0,
     primeUses: 0,
     primeSpent: false, // Set once the Prime (or Omega) attack has no uses left this battle.
+    bloodySpent: false, // Set once the Bloody attack has been used this battle.
+    sickSpent: false, // Set once the Sick attack has been used this battle.
+    sickness: null, // { hitChanceDebuff, damagePerRound, roundsLeft, from } while sick
+    lifeSteal: 0, // Extra lifesteal % on every attack, on top of the attack's and the passive's
+    damageReduction: 0, // Taken off every hit received, on top of the passive's and the gear's
+    hpRegen: 0, // HP recovered at the end of each turn, on top of the passive's
+    stunChance: 0, // % chance that any attack which lands also stuns, on top of the attack's own stun
     lastAction: null,
   };
 }
@@ -185,10 +267,12 @@ export function createEnemy(character, attackDefs, wave, rng = Math.random) {
   return enemy;
 }
 
-// A Prime attack stays usable at level 3 as well, as a second move in the same attack slot.
+// A Prime, Bloody or Sick attack stays usable at level 3 as well, as a second move in the same slot.
 function createPlayerFighter(run, attackDefs) {
-  const attacks = run.attacks.flatMap(({ name, level }) => {
+  const attacks = run.attacks.flatMap(({ name, level, bloody, sick }) => {
     const def = attackDefs.find((candidate) => candidate.name === name);
+    if (bloody) return [attackAtLevel(def, MAX_BASE_LEVEL), bloodyAttack(def)];
+    if (sick) return [attackAtLevel(def, MAX_BASE_LEVEL), sickAttack(def)];
     const levels = isPrimeLevel(level) ? [MAX_BASE_LEVEL, level] : [level];
     return levels.map((usableLevel) => attackAtLevel(def, usableLevel));
   });
@@ -197,6 +281,11 @@ function createPlayerFighter(run, attackDefs) {
   fighter.maxHp += fighter.gear.hp + masterHpBonus(run);
   fighter.maxStamina += masterStaminaBonus(run);
   fighter.stamina = fighter.maxStamina;
+  fighter.damageReduction = toughReduction(run);
+  const effects = run.itemEffects ?? NO_ITEM_EFFECTS;
+  fighter.lifeSteal += effects.lifeSteal;
+  fighter.shield = effects.startBattleShield; // Once per battle; equipment only tops up to its own amount
+  fighter.stunChance = effects.stunChance;
   fighter.hp = run.hp;
   return fighter;
 }
@@ -206,18 +295,38 @@ export function pickWildCharacter(characters, rng = Math.random) {
 }
 
 // The Omega boss is whatever this wave would have sent, with its health multiplied.
-function makeOmega(enemy) {
-  enemy.name = `Omega ${enemy.character.name}`;
+function makeOmega(enemy, title) {
+  enemy.name = `${title} ${enemy.character.name}`;
   enemy.maxHp *= RULES.omegaHpMultiplier;
   enemy.hp = enemy.maxHp;
   enemy.isOmega = true;
 }
 
+// Adds a Bloody or Sick form of one of the enemy's non-Prime attacks, as an extra move.
+// It works like the player's: Lv 3 damage, once per battle.
+export function giveEnemyForm(enemy, attackDefs, rng = Math.random) {
+  const plain = enemy.attacks.filter((attack) => !isPrimeLevel(attack.level));
+  const chosen = pick(plain, rng);
+  const def = attackDefs.find((candidate) => candidate.name === chosen.name);
+  enemy.attacks.push(rng() < 0.5 ? bloodyAttack(def) : sickAttack(def));
+}
+
+export const enemyFormsActive = (run) => {
+  const after = gameMode(run.mode).enemyFormsAfterWave;
+  return after != null && run.wave > after;
+};
+
 export function startBattle(run, enemyCharacter, attackDefs, rng = Math.random) {
   const player = createPlayerFighter(run, attackDefs);
   const enemy = createEnemy(enemyCharacter, attackDefs, run.wave, rng);
-  if (isOmegaWave(run)) makeOmega(enemy);
-  if (!gameMode(run.mode).weaknesses) {
+  const rules = gameMode(run.mode);
+  const boss = isOmegaWave(run);
+  if (boss) makeOmega(enemy, bossTitle(run.mode));
+  if (enemyFormsActive(run) && (enemy.isAlpha || rng() * 100 < RULES.enemyFormChance)) giveEnemyForm(enemy, attackDefs, rng);
+  enemy.lifeSteal = rules.enemyLifeSteal ?? 0;
+  enemy.damageReduction = (boss ? rules.bossDamageReduction : null) ?? rules.enemyDamageReduction ?? 0;
+  enemy.hpRegen = rules.enemyHpRegen ?? 0;
+  if (!rules.weaknesses) {
     player.weakness = null;
     enemy.weakness = null;
   }
@@ -234,7 +343,10 @@ export function turnOrder(battle) {
 export const primeUsesPerBattle = (level) => (level === OMEGA_LEVEL ? RULES.omegaUsesPerBattle : 1);
 
 export const canUseAttack = (fighter, attack) =>
-  attack.staminaCost <= fighter.stamina && !(isPrimeLevel(attack.level) && fighter.primeSpent);
+  attack.staminaCost <= fighter.stamina
+  && !(isPrimeLevel(attack.level) && fighter.primeSpent)
+  && !(attack.bloody && fighter.bloodySpent)
+  && !(attack.sick && fighter.sickSpent);
 
 // True when the player's Prime would get the bonus if used this turn. A slower player can't
 // know yet, because the enemy still has to act first.
@@ -256,8 +368,9 @@ export function chooseEnemyAction(enemy, target, rng = Math.random) {
 
 function snapshot(battle) {
   const view = (fighter) => {
-    const { hp, maxHp: max, stamina, maxStamina: maxSt, shield, primeSpent } = fighter;
-    return { hp, maxHp: max, stamina, maxStamina: maxSt, shield, stunned: isStunned(fighter), primeSpent };
+    const { hp, maxHp: max, stamina, maxStamina: maxSt, shield, primeSpent, bloodySpent, sickSpent } = fighter;
+    const sick = fighter.sickness ? { ...fighter.sickness } : null;
+    return { hp, maxHp: max, stamina, maxStamina: maxSt, shield, stunned: isStunned(fighter), primeSpent, bloodySpent, sickSpent, sick };
   };
   return { player: view(battle.player), enemy: view(battle.enemy) };
 }
@@ -271,7 +384,12 @@ export const isStunned = (fighter) => fighter.stunned || fighter.lastAction === 
 
 // The chance this attack lands on this target: certain on a stunned target, and a little
 // better with the attack the target is weak to.
+// Sickness lowers it last, past the usual minimum, so a 100% debuff means a sure miss.
 export function attackHitChance(actor, target, attack) {
+  return Math.max(0, unsickHitChance(actor, target, attack) - (actor.sickness?.hitChanceDebuff ?? 0));
+}
+
+function unsickHitChance(actor, target, attack) {
   if (isStunned(target)) return RULES.stunnedHitChance;
   const base = hitChance(actor.stats, target.stats, target.gear.dodge);
   return hitsWeakness(target, attack) ? Math.min(100, base + RULES.weaknessHitBonus) : base;
@@ -302,12 +420,15 @@ function performAttack(battle, actor, target, attack, rng, emit) {
     actor.primeUses += 1;
     actor.primeSpent = actor.primeUses >= primeUsesPerBattle(attack.level);
   }
-  emit({ type: 'use', actor: actor.side, text: `${actor.name} uses ${isPrime ? `${levelLabel(attack.level)} ` : ''}${attack.name}!` });
+  if (attack.bloody) actor.bloodySpent = true;
+  if (attack.sick) actor.sickSpent = true;
+  const prefix = attack.bloody ? 'Bloody ' : attack.sick ? 'Sick ' : isPrime ? `${levelLabel(attack.level)} ` : '';
+  emit({ type: 'use', actor: actor.side, text: `${actor.name} uses ${prefix}${attack.name}!` });
   if (afterRest) emit({ type: 'info', text: `${target.name} was resting, so it hits harder!` });
   const weak = hitsWeakness(target, attack);
   if (weak) emit({ type: 'info', text: `${target.name} is weak to ${attack.name}!` });
 
-  const lifeSteal = attack.lifeSteal + (actor.passive.lifeSteal ?? 0);
+  const lifeSteal = attack.lifeSteal + (actor.passive.lifeSteal ?? 0) + (actor.lifeSteal ?? 0);
   let landed = false;
 
   for (let i = 0; i < attack.timesHit && target.hp > 0 && actor.hp > 0; i++) {
@@ -317,7 +438,8 @@ function performAttack(battle, actor, target, attack, rng, emit) {
     }
     landed = true;
     const isCrit = rng() * 100 < attackCritChance(actor, target, attack);
-    const reduced = computeDamage(actor, attack, isCrit, afterRest, weak) - (target.passive.damageReduction ?? 0) - target.gear.reduction;
+    const reduced = computeDamage(actor, attack, isCrit, afterRest, weak) - (target.passive.damageReduction ?? 0) - target.gear.reduction
+      - target.damageReduction;
     const damage = Math.max(1, reduced);
     const absorbed = Math.min(target.shield, damage);
     target.shield -= absorbed;
@@ -346,7 +468,14 @@ function performAttack(battle, actor, target, attack, rng, emit) {
     actor.shield += attack.addedShield;
     emit({ type: 'shield', target: actor.side, amount: attack.addedShield, text: `${actor.name} gains ${attack.addedShield} shield.` });
   }
-  if (attack.stun && landed && target.hp > 0) {
+  // A new sickness replaces the old one.
+  if (attack.sickness && landed && target.hp > 0) {
+    target.sickness = { ...attack.sickness, roundsLeft: attack.sickness.rounds, from: { side: actor.side, name: attack.name, level: attack.level } };
+    emit({ type: 'sick', target: target.side, text: `${target.name} is sick for ${attack.sickness.rounds} round${attack.sickness.rounds === 1 ? '' : 's'}!` });
+  }
+  // Only rolled when the attack can't stun anyway, so it never wastes a roll.
+  const stuns = attack.stun || (actor.stunChance > 0 && landed && rng() * 100 < actor.stunChance);
+  if (stuns && landed && target.hp > 0) {
     if (target.stunImmune) {
       emit({ type: 'info', text: `${target.name} shrugs off the stun.` });
     } else {
@@ -374,6 +503,10 @@ function endOfTurn(battle, emit) {
       const healed = heal(fighter, fighter.passive.hpRegen);
       if (healed) emit({ type: 'heal', target: fighter.side, amount: healed, text: `${fighter.name}'s ${fighter.passive.name} restores ${healed} HP.` });
     }
+    if (fighter.hpRegen) {
+      const healed = heal(fighter, fighter.hpRegen);
+      if (healed) emit({ type: 'heal', target: fighter.side, amount: healed, text: `${fighter.name} soaks up the swamp and recovers ${healed} HP.` });
+    }
   }
   applyExhaustion(battle, emit);
   emit({ type: 'tick' });
@@ -389,6 +522,25 @@ function applyExhaustion(battle, emit) {
     emit({ type: 'hit', target: fighter.side, amount: damage, crit: false, text: `Exhaustion costs ${fighter.name} ${damage} HP.` });
     if (fighter.hp === 0) return;
   }
+}
+
+// At the start of a sick fighter's turn it takes the sickness damage, ignoring shields.
+// Returns true when that knocks it out.
+function sicknessDamage(battle, fighter, emit) {
+  const damage = fighter.sickness.damagePerRound;
+  if (damage <= 0) return false;
+  fighter.hp = Math.max(0, fighter.hp - damage);
+  emit({ type: 'hit', target: fighter.side, amount: damage, crit: false, text: `Sickness costs ${fighter.name} ${damage} HP.` });
+  if (fighter.hp > 0) return false;
+  battle.killedBy = fighter.sickness.from;
+  return true;
+}
+
+function countDownSickness(fighter, emit) {
+  fighter.sickness.roundsLeft -= 1;
+  if (fighter.sickness.roundsLeft > 0) return;
+  fighter.sickness = null;
+  emit({ type: 'info', text: `${fighter.name} is no longer sick.` });
 }
 
 // Plays one full turn and returns the events for the UI, each with the state right after it.
@@ -411,19 +563,23 @@ export function runTurn(battle, playerAction, rng = Math.random) {
 
   for (const actor of turnOrder(battle)) {
     const target = actor === battle.player ? battle.enemy : battle.player;
+    const sickness = actor.sickness;
+    if (sickness && sicknessDamage(battle, actor, emit)) break;
     if (actor.stunned) {
       // A stun costs one action, and the next stun attempt fails, so nobody can be locked down.
       actor.stunned = false;
       actor.stunImmune = true;
       actor.lastAction = 'stunned';
       emit({ type: 'stunned', actor: actor.side, text: `${actor.name} is stunned and can't move!` });
-      continue;
+    } else {
+      actor.stunImmune = false;
+      // The enemy decides on its own turn, so it can react to a player who rested just before it.
+      const action = actor === battle.player ? playerAction : chooseEnemyAction(actor, target, rng);
+      performAction(battle, actor, target, action, rng, emit);
+      actor.lastAction = action.type;
     }
-    actor.stunImmune = false;
-    // The enemy decides on its own turn, so it can react to a player who rested just before it.
-    const action = actor === battle.player ? playerAction : chooseEnemyAction(actor, target, rng);
-    performAction(battle, actor, target, action, rng, emit);
-    actor.lastAction = action.type;
+    // A sickness that landed during this action starts counting on the next one.
+    if (sickness && actor.sickness === sickness) countDownSickness(actor, emit);
 
     if (battle.player.hp <= 0 || battle.enemy.hp <= 0) break;
   }
@@ -454,6 +610,18 @@ export function boostedStats(character, consumedItems = [], cap = RULES.statCap)
   return stats;
 }
 
+// Item passives stack: every consumed copy adds its full effect for the run.
+export const NO_ITEM_EFFECTS = Object.freeze({ lifeSteal: 0, startBattleShield: 0, stunChance: 0 });
+export function itemEffects(consumedItems = []) {
+  const total = { ...NO_ITEM_EFFECTS };
+  for (const { effect } of consumedItems) {
+    if (!effect) continue;
+    for (const key of Object.keys(total)) total[key] += effect[key] ?? 0;
+  }
+  total.stunChance = Math.min(100, total.stunChance);
+  return total;
+}
+
 // A random character and random starting attacks, for jumping straight into a run.
 export function randomLoadout(characters, attackDefs, attackCount, rng = Math.random) {
   return {
@@ -462,9 +630,10 @@ export function randomLoadout(characters, attackDefs, attackCount, rng = Math.ra
   };
 }
 
-// `profile` brings in what earlier Omega wins unlocked: Master status and Omega attacks.
-// `useMaster: false` plays a Master character without its Master status.
-export function newRun(character, startingAttackNames, consumedItems = [], mode = DEFAULT_MODE, profile = null, useMaster = true) {
+// `profile` brings in what earlier boss wins unlocked: Master status, Omega, Bloody and Sick attacks.
+// `useMaster: false` plays a Master character without its Master status, and `useTough: false`
+// switches off the Tough damage reduction. Each works without the other.
+export function newRun(character, startingAttackNames, consumedItems = [], mode = DEFAULT_MODE, profile = null, useMaster = true, useTough = true) {
   gameMode(mode); // Rejects unknown modes
   const statCap = statCapFor(profile, character, useMaster);
   const stats = boostedStats(character, consumedItems, statCap);
@@ -473,17 +642,32 @@ export function newRun(character, startingAttackNames, consumedItems = [], mode 
     mode,
     won: false, // Set when the Omega boss falls
     master, // Master status on: higher stat limit, extra HP and stamina
+    tough: useTough && profile != null && isTough(profile, character), // Takes less damage per hit
     statCap,
     omegaAttacks: [...(profile?.omegaAttacks ?? [])],
+    bloodyAttacks: [...(profile?.bloodyAttacks ?? [])],
+    sickAttacks: [...(profile?.sickAttacks ?? [])],
     character,
     stats,
+    itemEffects: itemEffects(consumedItems), // Passives from consumed items, for this run only
     hp: maxHp(stats) + (master ? RULES.masterBonusHp : 0),
     attacks: startingAttackNames.map((name) => ({ name, level: 1 })),
     wave: 1,
     primeUsed: false,
+    bloodyUsed: false, // Only one Bloody attack per run, like Prime
+    sickUsed: false, // Only one Sick attack per run, like Prime
     equipment: null, // One piece at a time, swapped when a better one drops
   };
 }
+
+// True for a Lv 3 attack that hasn't taken a special form yet (a Prime would be level 4+).
+const isPlainLv3 = (attack) => attack.level === MAX_BASE_LEVEL && !attack.bloody && !attack.sick;
+
+// An unlocked attack can go Bloody (or Sick) at Lv 3, as long as it has no other special form.
+export const canGoBloody = (run, attack) => !run.bloodyUsed && isPlainLv3(attack)
+  && (run.bloodyAttacks ?? []).includes(attack.name);
+export const canGoSick = (run, attack) => !run.sickUsed && isPlainLv3(attack)
+  && (run.sickAttacks ?? []).includes(attack.name);
 
 export const canGoOmega = (run, attack) => attack.level === PRIME_LEVEL && (run.omegaAttacks ?? []).includes(attack.name);
 
@@ -517,14 +701,20 @@ export function rewardChoiceCount(run) {
 }
 
 // Only one attack per run may go Prime, and it is always offered once an attack qualifies.
+// The same goes for Bloody and Sick, each on a different attack. One Lv 3 attack can be offered several; picking
+// one form uses up that attack.
 export function rollRewards(run, attackDefs, rng = Math.random) {
   const known = new Set(run.attacks.map((attack) => attack.name));
   const rewards = [];
   const choices = rewardChoiceCount(run);
   const statCap = run.statCap ?? RULES.statCap;
 
-  const primeTarget = run.primeUsed ? -1 : run.attacks.findIndex((attack) => attack.level === MAX_BASE_LEVEL);
+  const primeTarget = run.primeUsed ? -1 : run.attacks.findIndex(isPlainLv3);
   if (primeTarget >= 0) rewards.push({ type: 'prime', index: primeTarget, name: run.attacks[primeTarget].name });
+  const bloodyTarget = run.attacks.findIndex((attack) => canGoBloody(run, attack));
+  if (bloodyTarget >= 0) rewards.push({ type: 'bloody', index: bloodyTarget, name: run.attacks[bloodyTarget].name });
+  const sickTarget = run.attacks.findIndex((attack) => canGoSick(run, attack));
+  if (sickTarget >= 0) rewards.push({ type: 'sick', index: sickTarget, name: run.attacks[sickTarget].name });
 
   const pools = {
     upgrade: run.attacks
@@ -552,6 +742,16 @@ export function applyReward(run, reward, replaceIndex = null) {
       if (run.primeUsed) throw new Error('Only one Prime attack per run');
       run.attacks[reward.index].level = PRIME_LEVEL;
       run.primeUsed = true;
+      break;
+    case 'bloody':
+      if (!canGoBloody(run, run.attacks[reward.index])) throw new Error('That attack cannot go Bloody');
+      run.attacks[reward.index].bloody = true;
+      run.bloodyUsed = true;
+      break;
+    case 'sick':
+      if (!canGoSick(run, run.attacks[reward.index])) throw new Error('That attack cannot go Sick');
+      run.attacks[reward.index].sick = true;
+      run.sickUsed = true;
       break;
     case 'upgrade':
       run.attacks[reward.index].level = reward.level;
@@ -583,24 +783,41 @@ export function normalizeProfile(raw) {
   }
   const points = Number.isInteger(raw?.points) && raw.points > 0 ? raw.points : 0;
   const names = (list) => (Array.isArray(list) ? [...new Set(list.filter((name) => typeof name === 'string'))] : []);
-  return { points, inventory, masters: names(raw?.masters), omegaAttacks: names(raw?.omegaAttacks) };
+  return { points, inventory, masters: names(raw?.masters), toughs: names(raw?.toughs), omegaAttacks: names(raw?.omegaAttacks), bloodyAttacks: names(raw?.bloodyAttacks), sickAttacks: names(raw?.sickAttacks) };
 }
 
 export const isMaster = (profile, character) => profile.masters.includes(character.name);
+export const isTough = (profile, character) => profile.toughs.includes(character.name);
+// The title a character has earned: "Tough Master", "Master", "Tough" or none.
+export const rankTitle = (profile, character, master = isMaster(profile, character), tough = isTough(profile, character)) =>
+  [tough ? 'Tough' : null, master ? 'Master' : null].filter(Boolean).join(' ') || null;
 export const hasOmegaAttack = (profile, attackName) => profile.omegaAttacks.includes(attackName);
+export const hasBloodyAttack = (profile, attackName) => profile.bloodyAttacks.includes(attackName);
+export const hasSickAttack = (profile, attackName) => profile.sickAttacks.includes(attackName);
 
-// Beating the Omega boss makes the character a Master and unlocks Omega for the Prime attack
-// held at the time. Returns only what is new, so a repeat win doesn't announce it twice.
-export function claimOmegaRewards(profile, run) {
+// Beating a boss makes the character a Master. The Omega and Vampire bosses also unlock their form
+// (Omega, Bloody or Sick) for the Prime attack held at the time; the Jungle boss makes the character Tough.
+// Returns only what is new, so a repeat win doesn't announce it twice.
+export function claimBossRewards(profile, run) {
   const prime = run.attacks.find((attack) => isPrimeLevel(attack.level));
-  const rewards = { master: null, omegaAttack: null };
+  const rewards = { master: null, tough: null, omegaAttack: null, bloodyAttack: null, sickAttack: null };
   if (!isMaster(profile, run.character)) {
     profile.masters.push(run.character.name);
     rewards.master = run.character.name;
   }
-  if (prime && !hasOmegaAttack(profile, prime.name)) {
-    profile.omegaAttacks.push(prime.name);
-    rewards.omegaAttack = prime.name;
+  const unlock = gameMode(run.mode).bossUnlock;
+  if (!unlock) return rewards;
+  if (unlock === 'tough') {
+    if (!isTough(profile, run.character)) {
+      profile.toughs.push(run.character.name);
+      rewards.tough = run.character.name;
+    }
+    return rewards;
+  }
+  const list = { omega: profile.omegaAttacks, bloody: profile.bloodyAttacks, sick: profile.sickAttacks }[unlock];
+  if (prime && !list.includes(prime.name)) {
+    list.push(prime.name);
+    rewards[`${unlock}Attack`] = prime.name;
   }
   return rewards;
 }

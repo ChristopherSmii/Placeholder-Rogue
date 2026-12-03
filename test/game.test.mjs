@@ -8,11 +8,12 @@ import {
   attackAtLevel, applyReward, createEnemy, finishBattle, newRun, rollRewards, runTurn, startBattle, turnOrder,
   maxHp, PRIME_LEVEL, SPECIAL, boostedStats, normalizeProfile, ownedCount, buyItem, consumeItems,
   awardRunPoints, rollAlphaDrop, runMaxHp, equipGear, rollEquipmentDrop, canUseAttack, chooseEnemyAction, playerPrimeBonusReady,
-  randomLoadout, RULES, GAME_MODES, attackHitChance, attackCritChance, hitChance, critChance, maxStamina, isOmegaWave, OMEGA_LEVEL, claimOmegaRewards, isMaster, levelLabel,
+  randomLoadout, RULES, GAME_MODES, attackHitChance, attackCritChance, hitChance, critChance, maxStamina, isOmegaWave, OMEGA_LEVEL, claimBossRewards, isMaster, levelLabel,
+  bloodyAttack, canGoBloody, MAX_BASE_LEVEL, isTough, rankTitle, sickAttack, canGoSick, itemEffects,
 } from '../public/js/engine.mjs';
 
 const require = createRequire(import.meta.url);
-const { loadGameData, parseLooseJson, validateCharacters, validateItems, validateEquipment } = require('../lib/gameData.js');
+const { loadGameData, parseLooseJson, normalizeItem, validateCharacters, validateItems, validateEquipment } = require('../lib/gameData.js');
 
 const data = loadGameData();
 const character = (name) => data.characters.find((c) => c.name === name);
@@ -63,9 +64,18 @@ test('a missing or absent picture falls back to the placeholder', () => {
   for (const c of loaded.characters) assert.equal(c.picture, '/pictures/placeHolder.png', c.name);
 });
 
-test('items.json has one item per stat', () => {
-  assert.equal(data.items.length, 7);
-  assert.deepEqual(data.items.map((i) => i.stat).sort(), [...SPECIAL].sort());
+test('items.json has one plain item per stat', () => {
+  const plain = data.items.filter((i) => !i.effect);
+  assert.equal(plain.length, 7);
+  assert.deepEqual(plain.map((i) => i.stat).sort(), [...SPECIAL].sort());
+});
+
+test('item effects are read as numbers, and all-zero effects are dropped', () => {
+  assert.deepEqual(data.items.find((i) => i.name === 'Vampirism').effect, { lifeSteal: 10, startBattleShield: 0, stunChance: 0 });
+  assert.deepEqual(data.items.find((i) => i.name === 'Resistance').effect, { lifeSteal: 0, startBattleShield: 2, stunChance: 0 });
+  assert.equal(normalizeItem({ name: 'X', stat: 's', price: 1, effect: { lifeSteal: '0' } }).effect, undefined);
+  const bad = normalizeItem({ name: 'X', stat: 's', price: 1, effect: { lifeSteal: 'lots', stunChance: '150' } });
+  assert.equal(validateItems([bad]).length, 2);
 });
 
 test('item validation rejects a bad stat or price', () => {
@@ -114,7 +124,7 @@ test('buying spends points, consuming empties the inventory', () => {
 });
 
 test('a damaged save loads as an empty profile', () => {
-  const empty = { points: 0, inventory: {}, masters: [], omegaAttacks: [] };
+  const empty = { points: 0, inventory: {}, masters: [], toughs: [], omegaAttacks: [], bloodyAttacks: [], sickAttacks: [] };
   assert.deepEqual(normalizeProfile(null), empty);
   assert.deepEqual(normalizeProfile({ points: 'lots', inventory: { A: -1, B: 2.5, C: 2 } }), { ...empty, inventory: { C: 2 } });
   assert.deepEqual(normalizeProfile({ masters: ['Rook', 3, 'Rook'], omegaAttacks: 'kick' }), { ...empty, masters: ['Rook'] });
@@ -338,6 +348,49 @@ test('an alpha uses its prime on a resting player, only once', () => {
   assert.notEqual(chooseEnemyAction(battle.enemy, { lastAction: 'rest' }, () => 0).index, 2);
 });
 
+const effectItem = (effect) => ({ name: 'Test', stat: 's', price: 1, effect: { lifeSteal: 0, startBattleShield: 0, stunChance: 0, ...effect } });
+
+test('item passives stack per copy and still give +1 stat', () => {
+  const rook = character('Rook');
+  const vamp = data.items.find((i) => i.name === 'Vampirism');
+  const run = newRun(rook, ['punch', 'jab'], [vamp, vamp]);
+  assert.equal(run.itemEffects.lifeSteal, 20);
+  assert.equal(run.stats.s, Math.min(RULES.statCap, rook.stats.s + 2));
+  assert.deepEqual(newRun(rook, ['punch', 'jab']).itemEffects, itemEffects([]));
+  assert.equal(itemEffects([effectItem({ stunChance: 70 }), effectItem({ stunChance: 70 })]).stunChance, 100);
+});
+
+test('item lifesteal heals the player on hit', () => {
+  const run = newRun(character('Rook'), ['punch', 'jab'], [effectItem({ lifeSteal: 50 })]);
+  const battle = startBattle(run, character('Bulwark'), data.attacks, () => 0.5);
+  battle.enemy.attacks = [];
+  battle.player.hp = 1;
+  const events = runTurn(battle, { type: 'attack', index: 0 }, hitNoCrit());
+  const hit = events.find((e) => e.type === 'hit' && e.target === 'enemy');
+  const steal = events.find((e) => e.type === 'heal' && e.target === 'player' && /steals/.test(e.text));
+  assert.equal(steal.amount, Math.ceil(hit.amount * (50 + (battle.player.passive.lifeSteal ?? 0)) / 100));
+});
+
+test('item shield is there at the start of every battle', () => {
+  const run = newRun(character('Rook'), ['punch', 'jab'], [effectItem({ startBattleShield: 2 }), effectItem({ startBattleShield: 2 })]);
+  assert.equal(startBattle(run, character('Bulwark'), data.attacks, () => 0.5).player.shield, 4);
+  assert.equal(startBattle(run, character('Bulwark'), data.attacks, () => 0.5).player.shield, 4, 'fresh every battle');
+});
+
+test('item stun chance can stun on a landed hit', () => {
+  const run = newRun(character('Rook'), ['punch', 'jab'], [effectItem({ stunChance: 50 })]);
+  const battle = startBattle(run, character('Bulwark'), data.attacks, () => 0.5);
+  battle.enemy.attacks = [];
+  const events = runTurn(battle, { type: 'attack', index: 0 }, hitNoCrit()); // hit 0, crit 0.99, stun roll 0
+  assert.ok(events.some((e) => e.type === 'stun' && e.target === 'enemy'));
+
+  const missed = startBattle(run, character('Bulwark'), data.attacks, () => 0.5);
+  missed.enemy.attacks = [];
+  const rolls = [0, 0.99, 0.99]; // hit, no crit, stun roll fails
+  const missedEvents = runTurn(missed, { type: 'attack', index: 0 }, () => rolls.shift() ?? 0.5);
+  assert.ok(!missedEvents.some((e) => e.type === 'stun'));
+});
+
 test('shield absorbs damage before HP', () => {
   const { battle } = battleBetween('Rook', 'Bulwark');
   battle.enemy.attacks = [];
@@ -429,8 +482,8 @@ test('equipment: one piece at a time, effects apply in battle', () => {
   assert.equal(runMaxHp(run), base + 20);
   assert.equal(run.hp, base + 20);
   assert.equal(equipGear(run, helmet), plate); // Swapping returns the old piece and replaces it
-  assert.equal(runMaxHp(run), base);
-  assert.ok(run.hp >= 1 && run.hp <= base);
+  assert.equal(runMaxHp(run), base + helmet.maxHealthBonus);
+  assert.ok(run.hp >= 1 && run.hp <= runMaxHp(run));
   const battle = startBattle(run, character('Rook'), data.attacks);
   runTurn(battle, { type: 'rest' });
   assert.ok(battle.player.shield <= 3);
@@ -491,7 +544,7 @@ test('an attack deals extra damage to a character weak to it, for either side', 
   battle.enemy.bonusDamage = 0;
   const rolls = [0, 0, 0.99]; // enemy's attack choice, hit roll, crit roll
   const hit = runTurn(battle, { type: 'rest' }, () => rolls.shift()).find((e) => e.type === 'hit' && e.target === 'player');
-  assert.equal(hit.amount, Math.ceil((3 + Math.floor(character('Rook').stats.s / 2)) * RULES.weaknessMultiplier));
+  assert.equal(hit.amount, Math.ceil((attack('kick').startingDamage + Math.floor(character('Rook').stats.s / 2)) * RULES.weaknessMultiplier));
 });
 
 test('quick start picks a character and distinct attacks', () => {
@@ -506,7 +559,7 @@ test('quick start picks a character and distinct attacks', () => {
 test('runs default to sandbox and reject unknown modes', () => {
   assert.equal(newRun(character('Rook'), ['punch', 'jab']).mode, 'sandbox');
   assert.throws(() => newRun(character('Rook'), ['punch', 'jab'], [], 'hardcore'), /Unknown game mode/);
-  assert.deepEqual(Object.keys(GAME_MODES), ['sandbox', 'legacy', 'omega']);
+  assert.deepEqual(Object.keys(GAME_MODES), ['sandbox', 'legacy', 'omega', 'vampire', 'jungle', 'swamp']);
 });
 
 test('legacy mode has no weaknesses, for either side', () => {
@@ -518,7 +571,7 @@ test('legacy mode has no weaknesses, for either side', () => {
   battle.enemy.stamina = 0;
   const hit = runTurn(battle, { type: 'attack', index: 0 }, hitNoCrit()).find((e) => e.type === 'hit');
   assert.equal(hit.weak, false);
-  assert.equal(hit.amount, 3 + Math.floor(character('Lucky Ash').stats.s / 2));
+  assert.equal(hit.amount, attack('kick').startingDamage + Math.floor(character('Lucky Ash').stats.s / 2));
 });
 
 test('omega mode: wave 30 is an Omega boss with double health, and beating it wins', () => {
@@ -543,6 +596,41 @@ test('omega mode: wave 30 is an Omega boss with double health, and beating it wi
   assert.equal(run.won, true);
 });
 
+test('grand vampire mode: every enemy has 10% lifesteal, and wave 30 is a Vampire boss with double health', () => {
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'vampire');
+  const early = startBattle(run, character('Juno'), data.attacks, () => 0.5);
+  assert.equal(early.enemy.lifeSteal, RULES.vampireLifeSteal);
+  assert.equal(early.player.lifeSteal, 0);
+  assert.ok(!early.enemy.isOmega);
+
+  // The enemy's hit heals it by 10% of the damage, rounded up.
+  early.enemy.hp = 1;
+  early.player.attacks = [];
+  early.player.stamina = 0;
+  const events = runTurn(early, { type: 'rest' }, () => 0); // Enemy picks its first attack, which lands
+  const hit = events.find((e) => e.type === 'hit' && e.target === 'player');
+  const steal = events.find((e) => e.type === 'heal' && e.target === 'enemy');
+  assert.equal(steal.amount, Math.ceil(hit.amount * RULES.vampireLifeSteal / 100));
+
+  run.wave = RULES.omegaBossWave;
+  const rolls = () => 0;
+  const normal = createEnemy(character('Juno'), data.attacks, run.wave, rolls);
+  const battle = startBattle(run, character('Juno'), data.attacks, rolls);
+  assert.equal(battle.enemy.name, 'Vampire Juno');
+  assert.equal(battle.enemy.maxHp, normal.maxHp * 2);
+  assert.equal(battle.enemy.lifeSteal, RULES.vampireLifeSteal);
+  battle.winner = 'player';
+  finishBattle(run, battle);
+  assert.equal(run.won, true);
+});
+
+test('other modes give enemies no extra lifesteal', () => {
+  for (const mode of ['sandbox', 'legacy', 'omega', 'jungle', 'swamp']) {
+    const run = newRun(character('Rook'), ['punch', 'jab'], [], mode);
+    assert.equal(startBattle(run, character('Juno'), data.attacks).enemy.lifeSteal, 0);
+  }
+});
+
 test('sandbox and legacy never send an Omega boss', () => {
   for (const mode of ['sandbox', 'legacy']) {
     const run = newRun(character('Rook'), ['punch', 'jab'], [], mode);
@@ -558,14 +646,419 @@ test('beating the Omega boss makes a Master and unlocks Omega for the held Prime
   const profile = normalizeProfile(null);
   const run = newRun(character('Rook'), ['punch', 'jab'], [], 'omega');
   run.attacks[1].level = PRIME_LEVEL;
-  assert.deepEqual(claimOmegaRewards(profile, run), { master: 'Rook', omegaAttack: 'jab' });
+  assert.deepEqual(claimBossRewards(profile, run), { master: 'Rook', tough: null, omegaAttack: 'jab', bloodyAttack: null, sickAttack: null });
   assert.ok(isMaster(profile, character('Rook')));
   assert.deepEqual(profile.omegaAttacks, ['jab']);
-  assert.deepEqual(claimOmegaRewards(profile, run), { master: null, omegaAttack: null });
+  assert.deepEqual(claimBossRewards(profile, run), { master: null, tough: null, omegaAttack: null, bloodyAttack: null, sickAttack: null });
 
   // No Prime held: Master only.
   const noPrime = newRun(character('Juno'), ['punch', 'jab'], [], 'omega');
-  assert.deepEqual(claimOmegaRewards(profile, noPrime), { master: 'Juno', omegaAttack: null });
+  assert.deepEqual(claimBossRewards(profile, noPrime), { master: 'Juno', tough: null, omegaAttack: null, bloodyAttack: null, sickAttack: null });
+});
+
+test('beating the Vampire boss makes a Master and unlocks Bloody (not Omega) for the held Prime, once', () => {
+  const profile = normalizeProfile(null);
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'vampire');
+  run.attacks[1].level = PRIME_LEVEL;
+  assert.deepEqual(claimBossRewards(profile, run), { master: 'Rook', tough: null, omegaAttack: null, bloodyAttack: 'jab', sickAttack: null });
+  assert.deepEqual(profile.bloodyAttacks, ['jab']);
+  assert.deepEqual(profile.omegaAttacks, []);
+  assert.deepEqual(claimBossRewards(profile, run), { master: null, tough: null, omegaAttack: null, bloodyAttack: null, sickAttack: null });
+});
+
+test('Bloody: same damage as Lv 3, with the extras from its "bloody" block', () => {
+  const def = attack('punch');
+  const bloody = bloodyAttack(def);
+  assert.equal(bloody.damage, attackAtLevel(def, MAX_BASE_LEVEL).damage);
+  assert.equal(bloody.staminaCost, def.bloody.staminaCost);
+  assert.equal(bloody.lifeSteal, def.bloody.lifeSteal);
+  assert.equal(bloody.timesHit, def.bloody.timesHit);
+  assert.equal(bloody.bloody, true);
+  assert.equal(bloody.level, MAX_BASE_LEVEL, 'never counts as a Prime');
+});
+
+test('Bloody is offered once per run, only for an unlocked Lv 3 attack that is not the Prime', () => {
+  const profile = normalizeProfile({ bloodyAttacks: ['jab'] });
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'sandbox', profile);
+  const offered = (type) => rollRewards(run, data.attacks, () => 0.5).filter((reward) => reward.type === type);
+
+  run.attacks[1].level = 2;
+  assert.deepEqual(offered('bloody'), [], 'not before Lv 3');
+  run.attacks[1].level = MAX_BASE_LEVEL;
+  assert.deepEqual(offered('bloody'), [{ type: 'bloody', index: 1, name: 'jab' }]);
+
+  // Making jab Prime takes it out of the running for Bloody.
+  applyReward(run, { type: 'prime', index: 1, name: 'jab' });
+  assert.deepEqual(offered('bloody'), []);
+
+  // A locked attack never goes Bloody.
+  const other = newRun(character('Rook'), ['punch', 'jab'], [], 'sandbox', profile);
+  other.attacks[0].level = MAX_BASE_LEVEL;
+  assert.equal(canGoBloody(other, other.attacks[0]), false);
+  assert.throws(() => applyReward(other, { type: 'bloody', index: 0, name: 'punch' }));
+
+  // Prime on punch, Bloody on jab: both fit in one run, and Bloody can't be picked twice.
+  other.attacks[1].level = MAX_BASE_LEVEL;
+  applyReward(other, { type: 'prime', index: 0, name: 'punch' });
+  applyReward(other, { type: 'bloody', index: 1, name: 'jab' });
+  assert.equal(other.attacks[1].bloody, true);
+  assert.equal(other.attacks[1].level, MAX_BASE_LEVEL);
+  assert.deepEqual(rollRewards(other, data.attacks, () => 0.5).filter((reward) => ['prime', 'bloody'].includes(reward.type)), []);
+  assert.throws(() => applyReward(other, { type: 'bloody', index: 1, name: 'jab' }));
+});
+
+test('Bloody and Prime each work once per battle, independently', () => {
+  const profile = normalizeProfile({ bloodyAttacks: ['jab'] });
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'sandbox', profile);
+  run.attacks[0].level = PRIME_LEVEL;
+  run.attacks[1].level = MAX_BASE_LEVEL;
+  run.attacks[1].bloody = true;
+  const battle = startBattle(run, character('Juno'), data.attacks, () => 0.5);
+  // Slots: punch Lv 3, Prime punch, jab Lv 3, Bloody jab.
+  assert.deepEqual(battle.player.attacks.map((a) => [a.name, a.bloody === true, a.level]),
+    [['punch', false, 3], ['punch', false, PRIME_LEVEL], ['jab', false, 3], ['jab', true, 3]]);
+  battle.enemy.attacks = [];
+  battle.enemy.stamina = 0;
+  battle.enemy.hp = battle.enemy.maxHp = 500;
+  battle.player.stamina = battle.player.maxStamina = 50;
+  const bloody = battle.player.attacks[3];
+
+  const events = runTurn(battle, { type: 'attack', index: 3 }, hitNoCrit());
+  assert.ok(events.some((e) => e.type === 'use' && e.text.includes('Bloody jab')));
+  assert.equal(battle.player.bloodySpent, true);
+  assert.equal(battle.player.primeSpent, false);
+  assert.equal(canUseAttack(battle.player, bloody), false);
+  assert.equal(canUseAttack(battle.player, battle.player.attacks[1]), true, 'Prime still free');
+  assert.equal(canUseAttack(battle.player, battle.player.attacks[2]), true, 'Lv 3 jab still free');
+
+  runTurn(battle, { type: 'attack', index: 1 }, hitNoCrit());
+  assert.equal(battle.player.primeSpent, true);
+
+  // A new battle resets both.
+  const next = startBattle(run, character('Juno'), data.attacks, () => 0.5);
+  assert.equal(next.player.bloodySpent, false);
+  assert.equal(canUseAttack(next.player, next.player.attacks[3]), true);
+});
+
+// One sure, non-crit hit from the player's first attack; returns the damage dealt.
+function playerHitDamage(battle) {
+  battle.enemy.attacks = [];
+  battle.enemy.stamina = 0;
+  battle.enemy.hp = battle.enemy.maxHp = 500;
+  return runTurn(battle, { type: 'attack', index: 0 }, hitNoCrit()).find((e) => e.type === 'hit' && e.target === 'enemy').amount;
+}
+
+test('jungle mode: every enemy takes 1 less damage, the wave 30 Jungle boss 3 less, with double health', () => {
+  const sandbox = newRun(character('Rook'), ['haymaker', 'jab'], [], 'sandbox');
+  const jungle = newRun(character('Rook'), ['haymaker', 'jab'], [], 'jungle');
+  const full = playerHitDamage(startBattle(sandbox, character('Juno'), data.attacks, () => 0.5));
+
+  const early = startBattle(jungle, character('Juno'), data.attacks, () => 0.5);
+  assert.equal(early.enemy.damageReduction, RULES.jungleDamageReduction);
+  assert.equal(early.enemy.lifeSteal, 0);
+  assert.equal(playerHitDamage(early), full - RULES.jungleDamageReduction);
+
+  for (const run of [sandbox, jungle]) run.wave = RULES.omegaBossWave;
+  const rolls = () => 0;
+  const normal = createEnemy(character('Juno'), data.attacks, jungle.wave, rolls);
+  const boss = startBattle(jungle, character('Juno'), data.attacks, rolls);
+  assert.equal(boss.enemy.name, 'Jungle Juno');
+  assert.equal(boss.enemy.maxHp, normal.maxHp * 2);
+  assert.equal(boss.enemy.damageReduction, RULES.jungleBossDamageReduction);
+  const bossFull = playerHitDamage(startBattle(sandbox, character('Juno'), data.attacks, rolls));
+  assert.equal(playerHitDamage(boss), Math.max(1, bossFull - RULES.jungleBossDamageReduction));
+  boss.winner = 'player';
+  finishBattle(jungle, boss);
+  assert.equal(jungle.won, true);
+});
+
+test('other modes give enemies no damage reduction', () => {
+  for (const mode of ['sandbox', 'legacy', 'omega', 'vampire']) {
+    const run = newRun(character('Rook'), ['punch', 'jab'], [], mode);
+    run.wave = RULES.omegaBossWave;
+    assert.equal(startBattle(run, character('Juno'), data.attacks).enemy.damageReduction, 0);
+  }
+});
+
+test('swamp raid: every enemy recovers 2 HP a turn; the wave 30 Swamp boss also has 1 damage reduction and double health', () => {
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'swamp');
+  const early = startBattle(run, character('Juno'), data.attacks, () => 0.5);
+  assert.equal(early.enemy.hpRegen, RULES.swampHpRegen);
+  assert.equal(early.enemy.damageReduction, 0);
+  assert.equal(early.player.hpRegen, 0);
+
+  // Both rest: only the enemy heals, by exactly 2 HP.
+  early.enemy.attacks = [];
+  early.enemy.stamina = 0;
+  early.enemy.hp = 10;
+  early.player.hp = 10;
+  const events = runTurn(early, { type: 'rest' }, () => 0.5);
+  assert.equal(early.enemy.hp, 10 + RULES.swampHpRegen);
+  assert.equal(early.player.hp, 10);
+  assert.ok(events.some((e) => e.type === 'heal' && e.target === 'enemy' && e.amount === RULES.swampHpRegen));
+
+  run.wave = RULES.omegaBossWave;
+  const rolls = () => 0;
+  const normal = createEnemy(character('Juno'), data.attacks, run.wave, rolls);
+  const boss = startBattle(run, character('Juno'), data.attacks, rolls);
+  assert.equal(boss.enemy.name, 'Swamp Juno');
+  assert.equal(boss.enemy.maxHp, normal.maxHp * 2);
+  assert.equal(boss.enemy.hpRegen, RULES.swampHpRegen);
+  assert.equal(boss.enemy.damageReduction, RULES.swampBossExtraDamageReduction);
+  boss.winner = 'player';
+  finishBattle(run, boss);
+  assert.equal(run.won, true);
+});
+
+test('other modes give enemies no HP regen', () => {
+  for (const mode of ['sandbox', 'legacy', 'omega', 'vampire', 'jungle']) {
+    const run = newRun(character('Rook'), ['punch', 'jab'], [], mode);
+    assert.equal(startBattle(run, character('Juno'), data.attacks).enemy.hpRegen, 0);
+  }
+});
+
+test('beating the Swamp boss makes a Master and unlocks Sick for the held Prime, once', () => {
+  const profile = normalizeProfile(null);
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'swamp');
+  run.attacks[1].level = PRIME_LEVEL;
+  assert.deepEqual(claimBossRewards(profile, run), { master: 'Rook', tough: null, omegaAttack: null, bloodyAttack: null, sickAttack: 'jab' });
+  assert.deepEqual(profile.sickAttacks, ['jab']);
+  assert.deepEqual(profile.toughs, []);
+  assert.deepEqual(profile.omegaAttacks, []);
+  assert.deepEqual(profile.bloodyAttacks, []);
+  assert.deepEqual(claimBossRewards(profile, run), { master: null, tough: null, omegaAttack: null, bloodyAttack: null, sickAttack: null });
+});
+
+test('Sick: same damage as Lv 3, with its stamina cost, hits and sickness from the "sick" block', () => {
+  const def = attack('punch');
+  const sick = sickAttack(def);
+  assert.equal(sick.damage, attackAtLevel(def, MAX_BASE_LEVEL).damage);
+  assert.equal(sick.staminaCost, def.sick.staminaCost);
+  assert.equal(sick.timesHit, def.sick.timesHit);
+  assert.deepEqual(sick.sickness, { hitChanceDebuff: def.sick.hitChanceDebuff, damagePerRound: def.sick.damagePerRound, rounds: def.sick.rounds });
+  assert.equal(sick.sick, true);
+  assert.equal(sick.level, MAX_BASE_LEVEL, 'never counts as a Prime');
+});
+
+test('Sick is offered once per run, on an unlocked Lv 3 attack that is neither the Prime nor the Bloody one', () => {
+  const profile = normalizeProfile({ bloodyAttacks: ['jab', 'kick'], sickAttacks: ['jab', 'kick'] });
+  const run = newRun(character('Rook'), ['punch', 'jab', 'kick'], [], 'sandbox', profile);
+  for (const held of run.attacks) held.level = MAX_BASE_LEVEL;
+  assert.equal(canGoSick(run, run.attacks[0]), false, 'punch is not unlocked');
+  applyReward(run, { type: 'prime', index: 0, name: 'punch' });
+  applyReward(run, { type: 'bloody', index: 1, name: 'jab' });
+  assert.equal(canGoSick(run, run.attacks[1]), false, 'jab is already Bloody');
+  assert.deepEqual(rollRewards(run, data.attacks, () => 0.5).filter((reward) => reward.type === 'sick'), [{ type: 'sick', index: 2, name: 'kick' }]);
+  applyReward(run, { type: 'sick', index: 2, name: 'kick' });
+  assert.equal(run.attacks[2].sick, true);
+  assert.equal(canGoBloody(run, run.attacks[2]), false);
+  assert.throws(() => applyReward(run, { type: 'sick', index: 2, name: 'kick' }));
+  assert.deepEqual(rollRewards(run, data.attacks, () => 0.5).filter((reward) => ['prime', 'bloody', 'sick'].includes(reward.type)), []);
+
+  // Slots: punch Lv 3 + Prime, jab Lv 3 + Bloody, kick Lv 3 + Sick.
+  const battle = startBattle(run, character('Juno'), data.attacks, () => 0.5);
+  assert.deepEqual(battle.player.attacks.map((a) => `${a.name}:${a.sick ? 'sick' : a.bloody ? 'bloody' : a.level}`),
+    ['punch:3', `punch:${PRIME_LEVEL}`, 'jab:3', 'jab:bloody', 'kick:3', 'kick:sick']);
+});
+
+// A player holding a Sick attack with the given sickness, against an enemy that always attacks.
+function sickBattle(sickness, playerFaster = true) {
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'sandbox');
+  run.attacks[0].level = MAX_BASE_LEVEL;
+  run.attacks[0].sick = true;
+  const battle = startBattle(run, character('Juno'), data.attacks, () => 0.5);
+  const sick = battle.player.attacks[1];
+  sick.sickness = { ...sickness };
+  battle.player.stats.a = playerFaster ? 99 : 0;
+  battle.enemy.stats.a = 50;
+  battle.player.hp = battle.player.maxHp = battle.player.stamina = battle.player.maxStamina = 500;
+  battle.enemy.hp = battle.enemy.maxHp = battle.enemy.stamina = battle.enemy.maxStamina = 500;
+  battle.enemy.attacks = [battle.enemy.attacks[0]];
+  return { battle, sick };
+}
+
+test('a landed Sick hit makes the enemy sick: damage at the start of its turns, lower hit chance, for its next N turns', () => {
+  const { battle, sick } = sickBattle({ hitChanceDebuff: 30, damagePerRound: 2, rounds: 2 });
+  const enemyAttack = battle.enemy.attacks[0];
+  const normalChance = attackHitChance(battle.enemy, battle.player, enemyAttack);
+  assert.ok(normalChance > 30);
+
+  // Turn 1: player is faster, so the enemy's own turn this round is already sick.
+  const events = runTurn(battle, { type: 'attack', index: 1 }, () => 0);
+  assert.equal(battle.player.sickSpent, true);
+  assert.equal(canUseAttack(battle.player, sick), false);
+  assert.ok(events.some((e) => e.type === 'sick' && e.target === 'enemy'));
+  assert.ok(events.some((e) => e.type === 'hit' && e.target === 'enemy' && e.text.startsWith('Sickness') && e.amount === 2));
+  assert.equal(battle.enemy.sickness.roundsLeft, 1);
+
+  assert.equal(attackHitChance(battle.enemy, battle.player, enemyAttack), normalChance - 30);
+
+  // Turn 2: the last sick round, then it wears off.
+  const second = runTurn(battle, { type: 'rest' }, () => 0);
+  assert.ok(second.some((e) => e.type === 'hit' && e.target === 'enemy' && e.text.startsWith('Sickness')));
+  assert.equal(battle.enemy.sickness, null);
+  assert.equal(attackHitChance(battle.enemy, battle.player, enemyAttack), normalChance);
+
+  // Turn 3: no more sickness damage.
+  const third = runTurn(battle, { type: 'rest' }, () => 0);
+  assert.ok(!third.some((e) => e.text?.startsWith('Sickness')));
+});
+
+test('a sickness that lands after the enemy already acted starts on its next turn', () => {
+  const { battle } = sickBattle({ hitChanceDebuff: 0, damagePerRound: 3, rounds: 1 }, false);
+  const events = runTurn(battle, { type: 'attack', index: 1 }, () => 0);
+  assert.ok(!events.some((e) => e.text?.startsWith('Sickness')));
+  assert.equal(battle.enemy.sickness.roundsLeft, 1);
+  const hpBefore = battle.enemy.hp;
+  runTurn(battle, { type: 'rest' }, () => 0);
+  assert.equal(battle.enemy.hp, hpBefore - 3);
+  assert.equal(battle.enemy.sickness, null);
+});
+
+test('a 100% hit debuff makes the sick enemy miss for sure, even past the usual minimum', () => {
+  const { battle } = sickBattle({ hitChanceDebuff: 100, damagePerRound: 0, rounds: 1 });
+  const events = runTurn(battle, { type: 'attack', index: 1 }, () => 0);
+  assert.ok(events.some((e) => e.type === 'miss' && e.target === 'player'));
+  assert.ok(!events.some((e) => e.type === 'hit' && e.target === 'player'));
+});
+
+test('sickness damage can finish the enemy, and counts as the Sick attack\'s kill', () => {
+  const { battle } = sickBattle({ hitChanceDebuff: 0, damagePerRound: 5, rounds: 3 });
+  runTurn(battle, { type: 'attack', index: 1 }, () => 0);
+  battle.enemy.hp = 4;
+  runTurn(battle, { type: 'rest' }, () => 0);
+  assert.equal(battle.enemy.hp, 0);
+  assert.equal(battle.winner, 'player');
+  assert.equal(battle.killedBy.name, 'punch');
+});
+
+test('beating the Jungle boss makes a Tough Master, and unlocks no attack form', () => {
+  const profile = normalizeProfile(null);
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'jungle');
+  run.attacks[1].level = PRIME_LEVEL;
+  assert.equal(rankTitle(profile, character('Rook')), null);
+  assert.deepEqual(claimBossRewards(profile, run), { master: 'Rook', tough: 'Rook', omegaAttack: null, bloodyAttack: null, sickAttack: null });
+  assert.ok(isTough(profile, character('Rook')));
+  assert.equal(rankTitle(profile, character('Rook')), 'Tough Master');
+  assert.deepEqual(profile.omegaAttacks, []);
+  assert.deepEqual(profile.bloodyAttacks, []);
+  assert.deepEqual(claimBossRewards(profile, run), { master: null, tough: null, omegaAttack: null, bloodyAttack: null, sickAttack: null });
+
+  // A Master from another boss is just a Master.
+  assert.equal(rankTitle(normalizeProfile({ masters: ['Rook'] }), character('Rook')), 'Master');
+});
+
+test('a Tough character takes 1 less damage with Tough on, with or without Master', () => {
+  const profile = normalizeProfile({ masters: ['Rook'], toughs: ['Rook'] });
+  const taken = (useMaster, useTough) => {
+    const run = newRun(character('Rook'), ['punch', 'jab'], [], 'sandbox', profile, useMaster, useTough);
+    const battle = startBattle(run, character('Juno'), data.attacks, () => 0.5);
+    battle.player.hp = battle.player.maxHp = 500;
+    battle.enemy.attacks = [battle.enemy.attacks[0]];
+    battle.enemy.stamina = 50;
+    battle.player.attacks = [];
+    battle.player.stamina = 0;
+    const events = runTurn(battle, { type: 'rest' }, () => 0);
+    return { run, amount: events.find((e) => e.type === 'hit' && e.target === 'player').amount };
+  };
+  const on = taken(true, true);
+  assert.equal(on.run.tough, true);
+  const toughOff = taken(true, false);
+  const masterOff = taken(false, true);
+  assert.equal(toughOff.run.tough, false);
+  assert.equal(masterOff.run.tough, true, 'Tough works with Master status off');
+  assert.ok(toughOff.amount > 1, 'the test hit must be big enough to show the reduction');
+  assert.equal(on.amount, toughOff.amount - RULES.toughDamageReduction);
+  assert.equal(masterOff.amount, on.amount);
+
+  // Tough without ever being a Master works too.
+  const toughOnly = normalizeProfile({ toughs: ['Rook'] });
+  assert.equal(rankTitle(toughOnly, character('Rook')), 'Tough');
+  assert.equal(newRun(character('Rook'), ['punch', 'jab'], [], 'sandbox', toughOnly).tough, true);
+});
+
+// Enemies that a run at this wave and mode would send, over many rolls.
+function enemiesAt(mode, wave, count = 400) {
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], mode);
+  run.wave = wave;
+  let seed = 7;
+  const rng = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  return Array.from({ length: count }, () => startBattle(run, character('Juno'), data.attacks, rng).enemy);
+}
+const formOf = (enemy) => enemy.attacks.filter((attack) => attack.bloody || attack.sick);
+
+test('sandbox: up to wave 20 no enemy has a Bloody or Sick move', () => {
+  for (const wave of [1, 19, 20]) {
+    assert.ok(enemiesAt('sandbox', wave).every((enemy) => formOf(enemy).length === 0), `wave ${wave}`);
+  }
+});
+
+test('sandbox: after wave 20 some enemies get one Bloody or Sick move, both kinds appear', () => {
+  const enemies = enemiesAt('sandbox', 21);
+  assert.ok(enemies.every((enemy) => !enemy.isAlpha));
+  const withForm = enemies.filter((enemy) => formOf(enemy).length > 0);
+  assert.ok(enemies.every((enemy) => formOf(enemy).length <= 1));
+  const share = (withForm.length / enemies.length) * 100;
+  assert.ok(Math.abs(share - RULES.enemyFormChance) < 8, `about ${RULES.enemyFormChance}%, got ${share}`);
+  assert.ok(withForm.some((enemy) => formOf(enemy)[0].bloody));
+  assert.ok(withForm.some((enemy) => formOf(enemy)[0].sick));
+
+  // The extra move is a form of one of the enemy's own attacks, with Lv 3 damage.
+  for (const enemy of withForm) {
+    const [form] = formOf(enemy);
+    assert.equal(enemy.attacks.length, 3);
+    assert.ok(enemy.attacks.slice(0, 2).some((attack) => attack.name === form.name));
+    assert.equal(form.damage, attackAtLevel(attack(form.name), MAX_BASE_LEVEL).damage);
+  }
+});
+
+test('sandbox: after wave 20 every Alpha has its Prime plus a Bloody or Sick form of a different attack', () => {
+  const alphas = enemiesAt('sandbox', 25, 100);
+  assert.ok(alphas.every((enemy) => enemy.isAlpha));
+  for (const enemy of alphas) {
+    const prime = enemy.attacks.find((a) => a.level === PRIME_LEVEL);
+    const forms = formOf(enemy);
+    assert.ok(prime);
+    assert.equal(forms.length, 1);
+    assert.notEqual(forms[0].name, prime.name);
+    assert.equal(enemy.attacks.length, 4);
+  }
+  // Up to wave 20 Alphas keep just their Prime.
+  assert.ok(enemiesAt('sandbox', 20, 50).every((enemy) => formOf(enemy).length === 0));
+});
+
+test('enemy Bloody and Sick moves come in every mode but Legacy', () => {
+  assert.ok(enemiesAt('legacy', 25, 50).every((enemy) => formOf(enemy).length === 0), 'legacy');
+  for (const mode of ['sandbox', 'omega', 'vampire', 'jungle', 'swamp']) {
+    assert.ok(enemiesAt(mode, 20, 50).every((enemy) => formOf(enemy).length === 0), `${mode} before wave 21`);
+    assert.ok(enemiesAt(mode, 25, 50).every((enemy) => formOf(enemy).length === 1), `${mode} Alphas`);
+    assert.ok(enemiesAt(mode, 21).some((enemy) => formOf(enemy).length === 1), `${mode} wave 21`);
+  }
+});
+
+test('the wave 30 boss is an Alpha, so it always carries a Bloody or Sick move too', () => {
+  for (const mode of ['omega', 'vampire', 'jungle', 'swamp']) {
+    assert.ok(enemiesAt(mode, RULES.omegaBossWave, 30).every((enemy) => enemy.isOmega && formOf(enemy).length === 1), mode);
+  }
+});
+
+test('an enemy Sick move sickens the player and works once per battle', () => {
+  const run = newRun(character('Rook'), ['punch', 'jab'], [], 'sandbox');
+  const battle = startBattle(run, character('Juno'), data.attacks, () => 0.5);
+  const sick = sickAttack(attack('punch'));
+  sick.sickness = { hitChanceDebuff: 40, damagePerRound: 1, rounds: 2 };
+  battle.enemy.attacks = [sick];
+  battle.enemy.stamina = battle.enemy.maxStamina = 50;
+  battle.enemy.stats.a = 99;
+  battle.player.hp = battle.player.maxHp = 500;
+  const playerAttack = battle.player.attacks[0];
+  const normal = attackHitChance(battle.player, battle.enemy, playerAttack);
+  runTurn(battle, { type: 'rest' }, () => 0);
+  assert.ok(battle.player.sickness);
+  assert.equal(battle.enemy.sickSpent, true);
+  assert.equal(canUseAttack(battle.enemy, sick), false);
+  assert.equal(chooseEnemyAction(battle.enemy, battle.player).type, 'rest');
+  assert.equal(attackHitChance(battle.player, battle.enemy, playerAttack), Math.max(0, normal - 40));
 });
 
 test('Masters train stats up to 12, others stop at 10', () => {

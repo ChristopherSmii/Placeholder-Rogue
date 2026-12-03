@@ -1,10 +1,10 @@
 import {
   SPECIAL, STAT_INFO, RULES, MAX_ATTACKS, PRIME_LEVEL, OMEGA_LEVEL, isPrimeLevel,
-  maxHp, runMaxHp, gearBonuses, rollEquipmentDrop, equipGear, maxStamina, attackAtLevel, levelLabel, attackHitChance, isStunned,
+  maxHp, runMaxHp, gearBonuses, rollEquipmentDrop, equipGear, maxStamina, attackAtLevel, bloodyAttack, sickAttack, attackLabel, levelLabel, attackHitChance, isStunned,
   newRun, startBattle, pickWildCharacter, runTurn, finishBattle, rollRewards, applyReward,
   boostedStats, normalizeProfile, ownedCount, addToInventory, buyItem, consumeItems,
   awardRunPoints, rollAlphaDrop, killsInRun, canUseAttack, primeUsesPerBattle, playerPrimeBonusReady, hitsWeakness, randomLoadout,
-  GAME_MODES, DEFAULT_MODE, isOmegaWave, isMaster, hasOmegaAttack, statCapFor, claimOmegaRewards, canGoOmega,
+  GAME_MODES, DEFAULT_MODE, isOmegaWave, bossTitle, isMaster, isTough, rankTitle, hasOmegaAttack, hasBloodyAttack, hasSickAttack, statCapFor, claimBossRewards, canGoOmega,
 } from './engine.mjs';
 
 const app = document.getElementById('app');
@@ -12,6 +12,7 @@ const BEST_KEY = 'doodleRogue.bestWave';
 const PROFILE_KEY = 'doodleRogue.profile';
 const MODE_KEY = 'doodleRogue.mode';
 const MASTER_OFF_KEY = 'doodleRogue.masterOff';
+const TOUGH_OFF_KEY = 'doodleRogue.toughOff';
 const EVENT_DELAY = 650;
 const STARTING_ATTACKS = 2;
 
@@ -22,7 +23,8 @@ let keyHandler = null;
 let bestAtRunStart = 0; // The best score is saved mid-run, so game over compares against this.
 let profile = loadProfile();
 let mode = loadMode(); // The last mode picked, remembered for Quick start; a run keeps its own in run.mode.
-let masterOff = loadMasterOff(); // Names of Masters the player switched to normal status
+let masterOff = loadNameSet(MASTER_OFF_KEY); // Names of Masters the player switched to normal status
+let toughOff = loadNameSet(TOUGH_OFF_KEY); // Names of Tough characters with the damage reduction switched off
 
 // --- Small helpers ---
 
@@ -69,7 +71,7 @@ function saveBest(wave, forMode = run.mode) {
 function bestText(forMode, prefix = 'Best run: ') {
   const best = readBest(forMode);
   if (!best) return '';
-  if (GAME_MODES[forMode].omegaBoss && best > RULES.omegaBossWave) return `${prefix}beat the Omega boss!`;
+  if (GAME_MODES[forMode].omegaBoss && best > RULES.omegaBossWave) return `${prefix}beat the ${bossTitle(forMode)} boss!`;
   return `${prefix}reached wave ${best}`;
 }
 
@@ -88,19 +90,21 @@ function loadMode() {
   } catch { return DEFAULT_MODE; }
 }
 
-function loadMasterOff() {
+function loadNameSet(key) {
   try {
-    const saved = JSON.parse(localStorage.getItem(MASTER_OFF_KEY));
+    const saved = JSON.parse(localStorage.getItem(key));
     return new Set(Array.isArray(saved) ? saved : []);
   } catch { return new Set(); }
 }
 
-function saveMasterOff() {
-  try { localStorage.setItem(MASTER_OFF_KEY, JSON.stringify([...masterOff])); } catch { /* resets next visit */ }
+function saveNameSet(key, set) {
+  try { localStorage.setItem(key, JSON.stringify([...set])); } catch { /* resets next visit */ }
 }
 
 // True when the character is a Master and the player left that status switched on.
 const masterOn = (character) => isMaster(profile, character) && !masterOff.has(character.name);
+// True when the character is Tough and the player left the damage reduction on. Master status doesn't matter.
+const toughOn = (character) => isTough(profile, character) && !toughOff.has(character.name);
 const capFor = (character) => statCapFor(profile, character, masterOn(character));
 
 // HP and stamina before a run starts, counting Master bonuses when the status is on.
@@ -124,19 +128,50 @@ function saveProfile() {
 }
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
-const heldLabel = (attack) => (isPrimeLevel(attack.level) ? `${levelLabel(attack.level)} + Lv 3` : levelLabel(attack.level));
+const heldLabel = (attack) => (attack.bloody ? 'Bloody + Lv 3' : attack.sick ? 'Sick + Lv 3'
+  : isPrimeLevel(attack.level) ? `${levelLabel(attack.level)} + Lv 3` : levelLabel(attack.level));
 const inventoryTotal = () => Object.values(profile.inventory).reduce((sum, count) => sum + count, 0);
+
+// What an item does when consumed: +1 to its stat, plus its passive if it has one.
+function itemEffectText(item) {
+  const parts = [`+1 ${STAT_INFO[item.stat].name}`];
+  const effect = item.effect ?? {};
+  if (effect.lifeSteal) parts.push(`${effect.lifeSteal}% lifesteal`);
+  if (effect.startBattleShield) parts.push(`${effect.startBattleShield} shield at the start of every battle`);
+  if (effect.stunChance) parts.push(`${effect.stunChance}% chance to stun on hit`);
+  return parts.join(', ');
+}
 
 function statBadge(stat) {
   return h('span', { class: 'stat-badge', title: STAT_INFO[stat].name }, stat.toUpperCase());
 }
 
+// What a sickness does, e.g. "sickens for 3 rounds: 1 damage per round, -20% enemy hit chance".
+function sicknessTraits({ rounds, damagePerRound, hitChanceDebuff }) {
+  const effects = [
+    damagePerRound > 0 ? `${damagePerRound} damage per round` : null,
+    hitChanceDebuff > 0 ? `-${hitChanceDebuff}% enemy hit chance` : null,
+  ].filter(Boolean);
+  return `sickens for ${plural(rounds, 'round')}${effects.length ? `: ${effects.join(', ')}` : ''}`;
+}
+
+// The full effect of a sickness a fighter is under, for the hover tip on its Sick badge.
+function sicknessDetails({ roundsLeft, damagePerRound, hitChanceDebuff }) {
+  return [
+    `Sick for ${plural(roundsLeft, 'more turn')}.`,
+    damagePerRound > 0 ? `Takes ${damagePerRound} damage at the start of each turn (shields don't block it).` : null,
+    hitChanceDebuff > 0 ? `Its attacks have ${hitChanceDebuff}% less chance to hit.` : null,
+  ].filter(Boolean).join(' ');
+}
+
+// The extras of any special form: Prime, Omega, Bloody or Sick.
 function primeTraits(prime) {
   const traits = [];
   if (prime.timesHit > 1) traits.push(`hits ${prime.timesHit}×`);
   if (prime.lifeSteal > 0) traits.push(`${prime.lifeSteal}% lifesteal`);
   if (prime.addedShield > 0) traits.push(`+${prime.addedShield} shield`);
   if (prime.stun) traits.push('stuns');
+  if (prime.sickness) traits.push(sicknessTraits(prime.sickness));
   return traits.join(', ');
 }
 
@@ -171,7 +206,7 @@ function masterNote(character, onChange) {
   const toggle = () => {
     if (on) masterOff.add(character.name);
     else masterOff.delete(character.name);
-    saveMasterOff();
+    saveNameSet(MASTER_OFF_KEY, masterOff);
     onChange();
   };
   return h('div', { class: `master-note${on ? '' : ' off'}` },
@@ -180,6 +215,24 @@ function masterNote(character, onChange) {
       : ` Master status is off: no bonus HP or stamina, and stats stop at ${RULES.statCap} this run.`),
     h('button', { class: 'master-toggle', 'aria-pressed': String(on), onClick: toggle },
       on ? 'Master: On' : 'Master: Off'));
+}
+
+// Tough characters can switch their damage reduction off. It works with or without Master status.
+function toughNote(character, onChange) {
+  if (!isTough(profile, character)) return null;
+  const on = toughOn(character);
+  const toggle = () => {
+    if (on) toughOff.add(character.name);
+    else toughOff.delete(character.name);
+    saveNameSet(TOUGH_OFF_KEY, toughOff);
+    onChange();
+  };
+  return h('div', { class: `master-note tough-note${on ? '' : ' off'}` },
+    h('p', {}, h('b', {}, '🛡 Tough'), on
+      ? ` Takes ${RULES.toughDamageReduction} less damage from every hit this run.`
+      : ' Tough is off: no damage reduction this run.'),
+    h('button', { class: 'master-toggle', 'aria-pressed': String(on), onClick: toggle },
+      on ? 'Tough: On' : 'Tough: Off'));
 }
 
 function omegaProgress(attack) {
@@ -216,7 +269,7 @@ function renderSelect(initial = data.characters[0]) {
   },
     h('img', { src: character.picture, alt: '' }),
     h('span', { class: 'char-name' }, character.name),
-    isMaster(profile, character) ? h('span', { class: 'tag master' }, '★ Master') : null,
+    rankTitle(profile, character) ? h('span', { class: 'tag master' }, `★ ${rankTitle(profile, character)}`) : null,
     character.passive ? h('span', { class: 'tag' }, character.passive.name) : null));
 
   const portrait = h('img', { alt: '' });
@@ -236,6 +289,7 @@ function renderSelect(initial = data.characters[0]) {
     summary.textContent = startingPools(character, character.stats);
     sheet.replaceChildren(...[
       masterNote(character, () => select(character)),
+      toughNote(character, () => select(character)),
       passiveNote(character.passive),
       weaknessNote(character),
       statBars(character.stats, character.stats, capFor(character)),
@@ -290,7 +344,7 @@ function renderShop(back) {
         statBadge(item.stat),
         h('div', { class: 'item-text' },
           h('h2', {}, item.name),
-          h('p', {}, `+1 ${STAT_INFO[item.stat].name} for one run. `, h('span', { class: 'muted' }, item.description)),
+          h('p', {}, `${itemEffectText(item)} for one run. `, h('span', { class: 'muted' }, item.description)),
           owned),
         buy),
     };
@@ -330,7 +384,7 @@ function startRun(character, attackNames, consumed = []) {
   consumeItems(profile, consumed);
   saveProfile();
   bestAtRunStart = readBest();
-  run = newRun(character, attackNames, consumed, mode, profile, masterOn(character));
+  run = newRun(character, attackNames, consumed, mode, profile, masterOn(character), toughOn(character));
   nextBattle();
 }
 
@@ -357,7 +411,7 @@ function renderItemPicker(character, attackNames) {
         statBadge(item.stat),
         h('div', { class: 'item-text' },
           h('h2', {}, item.name),
-          h('p', {}, `+1 ${STAT_INFO[item.stat].name}. You own ${ownedCount(profile, item.name)}.`)),
+          h('p', {}, `${itemEffectText(item)}. You own ${ownedCount(profile, item.name)}.`)),
         h('div', { class: 'stepper' }, minus, count, plus)),
     };
   });
@@ -368,7 +422,8 @@ function renderItemPicker(character, attackNames) {
     for (const { item, count, minus, plus } of rows) {
       count.textContent = String(uses.get(item));
       minus.disabled = uses.get(item) === 0;
-      plus.disabled = uses.get(item) >= ownedCount(profile, item.name) || stats[item.stat] >= cap;
+      // A passive is still worth using when the stat is already maxed.
+      plus.disabled = uses.get(item) >= ownedCount(profile, item.name) || (stats[item.stat] >= cap && !item.effect);
     }
     preview.replaceChildren(
       h('p', { class: 'muted' }, startingPools(character, stats)),
@@ -413,6 +468,14 @@ function renderAttackPicker(character, chosen = []) {
       hasOmegaAttack(profile, def.name)
         ? h('span', { class: 'attack-prime' },
           `★ Omega unlocked: once Prime, it turns Omega after ${RULES.omegaAfterPrimeKills} Prime kills (${attackAtLevel(def, OMEGA_LEVEL).damage} damage, ${RULES.omegaUsesPerBattle}× per battle)`)
+        : null,
+      hasBloodyAttack(profile, def.name)
+        ? h('span', { class: 'attack-bloody' },
+          `🩸 Bloody unlocked: at Lv 3 it can go Bloody instead of Prime (${bloodyAttack(def).damage} damage, costs ${def.bloody.staminaCost} stamina, ${primeTraits(def.bloody) || 'no extras'}, once per battle)`)
+        : null,
+      hasSickAttack(profile, def.name)
+        ? h('span', { class: 'attack-sick' },
+          `🤢 Sick unlocked: at Lv 3 it can go Sick (${sickAttack(def).damage} damage, costs ${def.sick.staminaCost} stamina, ${primeTraits(sickAttack(def))}, once per battle)`)
         : null);
   };
 
@@ -457,6 +520,8 @@ function renderModePicker(character, attackNames) {
       },
         h('span', { class: 'attack-name' }, info.name),
         h('span', { class: 'attack-meta' }, info.description),
+        info.enemyFormsAfterWave != null ? h('span', { class: 'attack-meta' },
+          `After wave ${info.enemyFormsAfterWave}, enemies may carry a Bloody or Sick move, and Alphas always do.`) : null,
         best ? h('span', { class: 'attack-prime' }, best) : null);
     })),
   );
@@ -486,9 +551,14 @@ function fighterPanel(fighter) {
   const hp = bar('hp', 'HP');
   const stamina = bar('stamina', 'ST');
   const badges = h('span', { class: 'badges' });
+  // The Sick badge is kept, not rebuilt, so its hover tip stays open while the battle plays out.
+  const sickBadge = h('span', { class: 'badge sick has-tip', tabindex: '0', hidden: true });
+  const otherBadges = h('span', { class: 'badges' });
+  badges.append(sickBadge, otherBadges);
   const picture = h('img', { src: fighter.picture, alt: fighter.name, class: 'fighter-img' });
   const stage = h('div', { class: `stage ${fighter.side}` }, picture);
   const enemyPrime = fighter.side === 'enemy' ? fighter.attacks.find((attack) => isPrimeLevel(attack.level)) : null;
+  const enemyForm = fighter.side === 'enemy' ? fighter.attacks.find((attack) => attack.bloody || attack.sick) : null;
 
   const rank = fighter.isOmega ? ' omega' : fighter.isAlpha ? ' alpha' : fighter.side === 'player' && run.master ? ' master' : '';
   const panel = h('div', { class: `sheet status ${fighter.side}${rank}` },
@@ -497,28 +567,49 @@ function fighterPanel(fighter) {
       badges),
     hp.el,
     stamina.el,
-    passiveNote(fighter.character.passive));
+    passiveNote(fighter.character.passive),
+    fighter.lifeSteal > 0 ? h('p', { class: 'passive' }, h('b', {}, 'Vampiric'), ` Heals ${fighter.lifeSteal}% of the damage it deals.`) : null,
+    fighter.damageReduction > 0 ? h('p', { class: 'passive' }, h('b', {}, fighter.side === 'player' ? rankTitle(profile, run.character, run.master, run.tough) : 'Thick hide'),
+      ` Takes ${fighter.damageReduction} less damage from every hit.`) : null,
+    fighter.hpRegen > 0 ? h('p', { class: 'passive' }, h('b', {}, 'Swamp-soaked'), ` Recovers ${fighter.hpRegen} HP at the end of every turn.`) : null,
+    fighter.stunChance > 0 ? h('p', { class: 'passive' }, h('b', {}, 'Stunning'), ` Every hit has a ${fighter.stunChance}% chance to stun.`) : null);
 
   return {
     panel,
     stage,
     picture,
-    update({ hp: hpNow, maxHp: hpMax, stamina: stNow, maxStamina: stMax, shield, stunned, primeSpent }) {
+    update({ hp: hpNow, maxHp: hpMax, stamina: stNow, maxStamina: stMax, shield, stunned, primeSpent, bloodySpent, sickSpent, sick }) {
       const ratio = hpNow / hpMax;
       hp.fill.style.width = `${ratio * 100}%`;
       hp.fill.classList.toggle('low', ratio <= 0.25);
       hp.value.textContent = `${hpNow}/${hpMax}`;
       stamina.fill.style.width = `${(stNow / stMax) * 100}%`;
       stamina.value.textContent = `${stNow}/${stMax}`;
-      badges.replaceChildren(...[
+      sickBadge.hidden = !sick;
+      if (sick) {
+        sickBadge.textContent = `Sick (${plural(sick.roundsLeft, 'round')})`;
+        sickBadge.dataset.tip = sicknessDetails(sick);
+        sickBadge.setAttribute('aria-label', `${sickBadge.textContent}. ${sickBadge.dataset.tip}`);
+      }
+      otherBadges.replaceChildren(...[
         shield > 0 ? h('span', { class: 'badge shield' }, `Shield ${shield}`) : null,
         stunned ? h('span', { class: 'badge stun' }, 'Stunned') : null,
         fighter.weakness ? h('span', { class: 'badge weak' }, `Weak: ${titleCase(fighter.weakness)}`) : null,
         enemyPrime ? h('span', { class: `badge prime${primeSpent ? ' spent' : ''}` },
           primeSpent ? 'Prime used' : `Prime ${titleCase(enemyPrime.name)}`) : null,
+        enemyForm ? formBadge(enemyForm, enemyForm.bloody ? bloodySpent : sickSpent) : null,
       ].filter(Boolean));
     },
   };
+}
+
+// An enemy's Bloody or Sick move, greyed out once used.
+function formBadge(attack, spent) {
+  const label = attackLabel(attack);
+  return h('span', {
+    class: `badge ${attack.bloody ? 'bloody' : 'sick'}${spent ? ' spent' : ''}`,
+    title: primeTraits(attack),
+  }, spent ? `${label} used` : `${label} ${titleCase(attack.name)}`);
 }
 
 function floatText(view, text, kind) {
@@ -563,6 +654,7 @@ function renderBattle() {
       case 'heal': floatText(target, `+${event.amount}`, 'heal'); break;
       case 'shield': floatText(target, `+${event.amount}`, 'shield'); break;
       case 'stun': floatText(target, 'stun!', 'crit'); break;
+      case 'sick': floatText(target, 'sick!', 'sick'); break;
       case 'use': replayClass(views[event.actor].picture, event.actor === 'player' ? 'lunge-right' : 'lunge-left'); break;
       case 'faint': target.picture.classList.add('fainted'); break;
       default: break;
@@ -604,30 +696,33 @@ function renderBattle() {
     const bonusReady = playerPrimeBonusReady(battle);
     const buttons = me.attacks.map((attack, index) => {
       const isPrime = isPrimeLevel(attack.level);
-      const spent = isPrime && me.primeSpent;
+      const isBloody = attack.bloody === true;
+      const isSick = attack.sick === true;
+      const special = isPrime || isBloody || isSick;
+      const spent = (isPrime && me.primeSpent) || (isBloody && me.bloodySpent) || (isSick && me.sickSpent);
       const boosted = isPrime && !spent && bonusReady;
       const baseDamage = attack.damage + Math.floor(me.stats.s / RULES.strengthPerDamage);
       const weak = hitsWeakness(battle.enemy, attack);
       const restDamage = boosted ? Math.ceil(baseDamage * RULES.primeAfterRestMultiplier) : baseDamage;
       const damage = weak ? Math.ceil(restDamage * RULES.weaknessMultiplier) : restDamage;
       const bonusPercent = Math.round((RULES.primeAfterRestMultiplier - 1) * 100);
-      const uses = primeUsesPerBattle(attack.level);
-      const usesLeft = uses - me.primeUses;
+      const uses = isPrime ? primeUsesPerBattle(attack.level) : 1;
+      const usesLeft = uses - (isPrime ? me.primeUses : 0);
       const usage = spent ? 'used this battle' : uses === 1 ? 'once per battle' : `${plural(usesLeft, 'use')} left this battle`;
       const traits = [primeTraits(attack), usage].filter(Boolean).join(', ');
       return h('button', {
-        class: `move${isPrime ? ' prime' : ''}${attack.level === OMEGA_LEVEL ? ' omega' : ''}${boosted ? ' boosted' : ''}${weak ? ' weak-hit' : ''}`,
+        class: `move${isPrime ? ' prime' : ''}${isBloody ? ' bloody' : ''}${isSick ? ' sick' : ''}${attack.level === OMEGA_LEVEL ? ' omega' : ''}${boosted ? ' boosted' : ''}${weak ? ' weak-hit' : ''}`,
         disabled: locked || !canUseAttack(me, attack),
         onClick: () => act({ type: 'attack', index }),
       },
         h('span', { class: 'move-name' }, h('kbd', {}, String(index + 1)), titleCase(attack.name)),
-        h('span', { class: 'move-level' }, levelLabel(attack.level)),
+        h('span', { class: 'move-level' }, attackLabel(attack)),
         h('span', { class: 'move-meta' },
           `${damage} dmg · ${attack.staminaCost} stamina · ${attackHitChance(me, battle.enemy, attack)}% hit`),
         isStunned(battle.enemy) ? h('span', { class: 'move-traits' }, 'Enemy is stunned: sure hit!') : null,
         weak ? h('span', { class: 'move-traits' },
           `Enemy weakness: ${RULES.weaknessMultiplier}× damage, +${RULES.weaknessHitBonus}% hit, +${RULES.weaknessCritBonus}% crit!`) : null,
-        isPrime ? h('span', { class: 'move-traits' }, traits) : null,
+        special ? h('span', { class: 'move-traits' }, traits) : null,
         isPrime && omegaProgress(run.attacks.find((held) => held.name === attack.name))
           ? h('span', { class: 'move-traits' }, omegaProgress(run.attacks.find((held) => held.name === attack.name))) : null,
         isPrime && !spent ? h('span', { class: 'move-traits' }, boosted
@@ -686,6 +781,22 @@ function describeReward(reward) {
         kicker: 'Only one per run',
         title: `Prime ${titleCase(reward.name)}`,
         body: `${prime.damage} damage, ${primeTraits(prime) || 'no extras'}. Costs ${prime.staminaCost} stamina. Usable once per battle, and you keep the Lv 3 version too.`,
+      };
+    }
+    case 'bloody': {
+      const bloody = bloodyAttack(attackDef(reward.name));
+      return {
+        kicker: 'Only one per run',
+        title: `Bloody ${titleCase(reward.name)}`,
+        body: `${bloody.damage} damage, ${primeTraits(bloody) || 'no extras'}. Costs ${bloody.staminaCost} stamina. Usable once per battle, alongside your Prime, and you keep the Lv 3 version too.`,
+      };
+    }
+    case 'sick': {
+      const sick = sickAttack(attackDef(reward.name));
+      return {
+        kicker: 'Only one per run',
+        title: `Sick ${titleCase(reward.name)}`,
+        body: `${sick.damage} damage, ${primeTraits(sick)}. Costs ${sick.staminaCost} stamina. Usable once per battle, alongside your Prime and Bloody, and you keep the Lv 3 version too.`,
       };
     }
     case 'upgrade': {
@@ -776,7 +887,7 @@ function renderRewards(intro, picksLeft, foundGear = null) {
       h('header', { class: 'title small' },
         h('button', { class: 'link', onClick: back }, '← Choose another reward'),
         h('h1', {}, `Learn ${titleCase(reward.name)}?`),
-        h('p', {}, `You can hold ${MAX_ATTACKS} attacks. Pick one to forget. If you forget a Prime attack, you won't get another this run.`)),
+        h('p', {}, `You can hold ${MAX_ATTACKS} attacks. Pick one to forget. If you forget a Prime, Bloody or Sick attack, you won't get another this run.`)),
       h('section', { class: 'attack-list' }, run.attacks.map((attack, index) => h('button', {
         class: 'attack-option',
         onClick: () => claim(reward, index),
@@ -792,7 +903,7 @@ function renderRewards(intro, picksLeft, foundGear = null) {
         h('h1', {}, 'Wave cleared!'),
         h('p', {}, intro),
         h('p', { class: 'muted' }, `HP ${run.hp}/${runMaxHp(run)} · Next: wave ${run.wave}`),
-        isOmegaWave(run) ? h('p', { class: 'omega-warning' }, 'The Omega boss is next. Prepare well!') : null),
+        isOmegaWave(run) ? h('p', { class: 'omega-warning' }, `The ${bossTitle(run.mode)} boss is next. Prepare well!`) : null),
       foundGear ? h('section', { class: 'sheet gear-found' },
         h('h2', {}, `Found: ${gearLabel(foundGear)}`),
         h('p', {}, gearSummary(foundGear)),
@@ -844,22 +955,39 @@ function renderGameOver(surrendered = false) {
   );
 }
 
-// --- Victory over the Omega boss ---
+// --- Victory over the final boss (Omega or Vampire) ---
 
 function renderWin(beaten) {
   const earned = awardRunPoints(profile, run);
-  const unlocked = claimOmegaRewards(profile, run);
+  const unlocked = claimBossRewards(profile, run);
   saveProfile();
   const prime = run.attacks.find((attack) => isPrimeLevel(attack.level));
+  const bossUnlock = GAME_MODES[run.mode].bossUnlock;
+  const formUnlock = !bossUnlock ? null
+    : bossUnlock === 'tough'
+    ? (unlocked.tough
+      ? `🛡 ${unlocked.tough} is now Tough: they take ${RULES.toughDamageReduction} less damage from every hit in future runs, with or without Master status (you can switch it off).`
+      : `${run.character.name} is already Tough.`)
+    : bossUnlock === 'sick'
+    ? (unlocked.sickAttack
+      ? `🤢 ${titleCase(unlocked.sickAttack)} can now go Sick: in future runs, once it reaches Lv 3 and has no other special form, you can pick its Sick form (${primeTraits(sickAttack(attackDef(unlocked.sickAttack)))}, once per battle).`
+      : prime ? `${titleCase(prime.name)} already has its Sick form unlocked.`
+        : 'You had no Prime attack, so no attack was upgraded. Win with one to unlock its Sick form.')
+    : bossUnlock === 'bloody'
+    ? (unlocked.bloodyAttack
+      ? `🩸 ${titleCase(unlocked.bloodyAttack)} can now go Bloody: in future runs, once it reaches Lv 3 and isn't your Prime, you can pick its Bloody form (${bloodyAttack(attackDef(unlocked.bloodyAttack)).damage} damage, once per battle).`
+      : prime ? `${titleCase(prime.name)} already has its Bloody form unlocked.`
+        : 'You had no Prime attack, so no attack was upgraded. Win with one to unlock its Bloody form.')
+    : (unlocked.omegaAttack
+      ? `★ ${titleCase(unlocked.omegaAttack)} can now go Omega: in future runs, once it is Prime, it turns Omega after ${RULES.omegaAfterPrimeKills} Prime kills (${attackAtLevel(attackDef(unlocked.omegaAttack), OMEGA_LEVEL).damage} damage, ${RULES.omegaUsesPerBattle}× per battle).`
+      : prime ? `${titleCase(prime.name)} already has its Omega form unlocked.`
+        : 'You had no Prime attack, so no attack was upgraded. Win with one to unlock its Omega form.');
   const unlocks = [
     unlocked.master
       ? `★ ${unlocked.master} is now a Master: their stats can train up to ${RULES.masterStatCap} in every future run.`
       : `${run.character.name} is already a Master.`,
-    unlocked.omegaAttack
-      ? `★ ${titleCase(unlocked.omegaAttack)} can now go Omega: in future runs, once it is Prime, it turns Omega after ${RULES.omegaAfterPrimeKills} Prime kills (${attackAtLevel(attackDef(unlocked.omegaAttack), OMEGA_LEVEL).damage} damage, ${RULES.omegaUsesPerBattle}× per battle).`
-      : prime ? `${titleCase(prime.name)} already has its Omega form unlocked.`
-        : 'You had no Prime attack, so no attack was upgraded. Win with one to unlock its Omega form.',
-  ];
+    formUnlock,
+  ].filter(Boolean);
 
   show(
     h('section', { class: 'sheet gameover win' },
