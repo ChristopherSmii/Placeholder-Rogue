@@ -1,16 +1,16 @@
 [
 	{
 		"name":"Rook",
-		"stats":{ "s":9, "p":3, "e":7, "c":2, "i":2, "a":4, "l":3 },
-		"passive":{},
+		"stats":{ "s":8, "p":3, "e":5, "c":2, "i":2, "a":4, "l":1 },
+		"passive":{ "name":"Heavy Hit", "description":"Does extra critical damage with a higher critical chance.", "criticalChance":10, "criticalDamage":25 },
 		"picture":"placeHolder.png",
 		"weakness":"haymaker"
 	},
 	{
-		"name":"Wren",
-		"stats":{ "s":3, "p":7, "e":3, "c":3, "i":4, "a":8, "l":2 },
-		"passive":{},
-		"picture":"placeHolder.png",
+		"name":"Master",
+		"stats":{ "s":3, "p":4, "e":4, "c":2, "i":5, "a":5, "l":2 },
+		"passive":{ "name":"War Veteran", "description":"Can hold up to an extra attack.", "extraAttacks":1 },
+		"picture":"master.png",
 		"weakness":"shield bash"
 	},
 	{
@@ -81,7 +81,7 @@
 		"stats":{ "s":6, "p":3, "e":3, "c":2, "i":3, "a":6, "l":2 },
 		"passive":{ "name":"Last Stand", "description":"Deals 3 extra damage at or below half HP.", "lowHpDamage":3 },
 		"picture":"placeHolder.png",
-		"weakness":"punch"
+		"weakness":"shield bash"
 	},
 	{
 		"name":"Sable",

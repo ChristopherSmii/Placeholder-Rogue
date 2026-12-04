@@ -1,10 +1,10 @@
 import {
-  SPECIAL, STAT_INFO, RULES, MAX_ATTACKS, PRIME_LEVEL, OMEGA_LEVEL, isPrimeLevel,
+  SPECIAL, STAT_INFO, RULES, maxAttacks, PRIME_LEVEL, OMEGA_LEVEL, isPrimeLevel,
   maxHp, runMaxHp, gearBonuses, rollEquipmentDrop, equipGear, maxStamina, attackAtLevel, bloodyAttack, sickAttack, attackLabel, levelLabel, attackHitChance, isStunned,
   newRun, startBattle, pickWildCharacter, runTurn, finishBattle, rollRewards, applyReward,
   boostedStats, normalizeProfile, ownedCount, addToInventory, buyItem, consumeItems,
   awardRunPoints, rollAlphaDrop, killsInRun, canUseAttack, primeUsesPerBattle, playerPrimeBonusReady, hitsWeakness, randomLoadout,
-  GAME_MODES, DEFAULT_MODE, isOmegaWave, bossTitle, isMaster, isTough, rankTitle, hasOmegaAttack, hasBloodyAttack, hasSickAttack, statCapFor, claimBossRewards, canGoOmega,
+  GAME_MODES, DEFAULT_MODE, isOmegaWave, bossTitle, isMaster, isTough, rankTitle, hasOmegaAttack, hasBloodyAttack, hasSickAttack, sicknessWeakness, statCapFor, claimBossRewards, canGoOmega,
 } from './engine.mjs';
 
 const app = document.getElementById('app');
@@ -147,20 +147,22 @@ function statBadge(stat) {
 }
 
 // What a sickness does, e.g. "sickens for 3 rounds: 1 damage per round, -20% enemy hit chance".
-function sicknessTraits({ rounds, damagePerRound, hitChanceDebuff }) {
+function sicknessTraits({ rounds, damagePerRound, hitChanceDebuff, weakness }) {
   const effects = [
     damagePerRound > 0 ? `${damagePerRound} damage per round` : null,
     hitChanceDebuff > 0 ? `-${hitChanceDebuff}% enemy hit chance` : null,
+    weakness > 0 ? `-${weakness} enemy damage` : null,
   ].filter(Boolean);
   return `sickens for ${plural(rounds, 'round')}${effects.length ? `: ${effects.join(', ')}` : ''}`;
 }
 
 // The full effect of a sickness a fighter is under, for the hover tip on its Sick badge.
-function sicknessDetails({ roundsLeft, damagePerRound, hitChanceDebuff }) {
+function sicknessDetails({ roundsLeft, damagePerRound, hitChanceDebuff, weakness }) {
   return [
     `Sick for ${plural(roundsLeft, 'more turn')}.`,
     damagePerRound > 0 ? `Takes ${damagePerRound} damage at the start of each turn (shields don't block it).` : null,
     hitChanceDebuff > 0 ? `Its attacks have ${hitChanceDebuff}% less chance to hit.` : null,
+    weakness > 0 ? `Its hits deal ${weakness} less damage.` : null,
   ].filter(Boolean).join(' ');
 }
 
@@ -483,7 +485,7 @@ function renderAttackPicker(character, chosen = []) {
     h('header', { class: 'title small' },
       h('button', { class: 'link', onClick: () => renderSelect(character) }, '← Back'),
       h('h1', {}, `${character.name}'s attacks`),
-      h('p', {}, `Pick ${STARTING_ATTACKS} to start with. You can hold ${MAX_ATTACKS}, and learn or upgrade more as you win.`)),
+      h('p', {}, `Pick ${STARTING_ATTACKS} to start with. You can hold ${maxAttacks(character)}, and learn or upgrade more as you win.`)),
     h('section', { class: 'attack-list' }, data.attacks.map(row)),
     h('div', { class: 'sticky-action' },
       h('button', {
@@ -704,7 +706,8 @@ function renderBattle() {
       const baseDamage = attack.damage + Math.floor(me.stats.s / RULES.strengthPerDamage);
       const weak = hitsWeakness(battle.enemy, attack);
       const restDamage = boosted ? Math.ceil(baseDamage * RULES.primeAfterRestMultiplier) : baseDamage;
-      const damage = weak ? Math.ceil(restDamage * RULES.weaknessMultiplier) : restDamage;
+      const weakDamage = weak ? Math.ceil(restDamage * RULES.weaknessMultiplier) : restDamage;
+      const damage = Math.max(1, weakDamage - sicknessWeakness(me));
       const bonusPercent = Math.round((RULES.primeAfterRestMultiplier - 1) * 100);
       const uses = isPrime ? primeUsesPerBattle(attack.level) : 1;
       const usesLeft = uses - (isPrime ? me.primeUses : 0);
@@ -878,7 +881,7 @@ function renderRewards(intro, picksLeft, foundGear = null) {
   };
 
   const choose = (reward) => {
-    if (reward.type === 'learn' && run.attacks.length >= MAX_ATTACKS) renderForget(reward, () => renderRewardCards());
+    if (reward.type === 'learn' && run.attacks.length >= maxAttacks(run.character)) renderForget(reward, () => renderRewardCards());
     else claim(reward, null);
   };
 
@@ -887,7 +890,7 @@ function renderRewards(intro, picksLeft, foundGear = null) {
       h('header', { class: 'title small' },
         h('button', { class: 'link', onClick: back }, '← Choose another reward'),
         h('h1', {}, `Learn ${titleCase(reward.name)}?`),
-        h('p', {}, `You can hold ${MAX_ATTACKS} attacks. Pick one to forget. If you forget a Prime, Bloody or Sick attack, you won't get another this run.`)),
+        h('p', {}, `You can hold ${maxAttacks(run.character)} attacks. Pick one to forget. If you forget a Prime, Bloody or Sick attack, you won't get another this run.`)),
       h('section', { class: 'attack-list' }, run.attacks.map((attack, index) => h('button', {
         class: 'attack-option',
         onClick: () => claim(reward, index),

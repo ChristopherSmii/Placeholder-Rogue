@@ -2,6 +2,8 @@
 
 export const SPECIAL = ['s', 'p', 'e', 'c', 'i', 'a', 'l'];
 export const MAX_ATTACKS = 3;
+// How many attacks a character can hold: War Veteran-style passives add slots.
+export const maxAttacks = (character) => MAX_ATTACKS + (character?.passive?.extraAttacks ?? 0);
 export const MAX_BASE_LEVEL = 3;
 export const PRIME_LEVEL = 4;
 export const OMEGA_LEVEL = 5; // A Prime grows into this after enough kills, once beating the Omega boss unlocked it
@@ -12,7 +14,8 @@ export const BLOODY_USES_PER_BATTLE = 1;
 // A Sick attack is a third special form, unlocked by beating the Swamp boss, with the same rules as
 // Bloody (flag `sick`, Lv 3 damage, once per battle, one per run, never on the Prime or the Bloody attack).
 // A landed Sick hit makes the target sick for `rounds` of its own turns: at the start of each it takes
-// `damagePerRound` (shields don't help), and its attacks that turn lose `hitChanceDebuff`% chance to hit.
+// `damagePerRound` (shields don't help), its attacks that turn lose `hitChanceDebuff`% chance to hit,
+// and its hits deal `weakness` less damage (never below 1). A Sick attack with `stun` also stuns.
 
 export const RULES = {
   statCap: 10,
@@ -205,10 +208,10 @@ export function bloodyAttack(def) {
 
 // Sick deals the Lv 3 damage too; its stamina cost, hits and sickness come from the "sick" block.
 export function sickAttack(def) {
-  const { hitChanceDebuff, damagePerRound, rounds, ...rest } = def.sick;
+  const { hitChanceDebuff, damagePerRound, rounds, weakness = 0, ...rest } = def.sick;
   return {
     ...attackAtLevel(def, MAX_BASE_LEVEL), ...rest, sick: true,
-    sickness: { hitChanceDebuff, damagePerRound, rounds },
+    sickness: { hitChanceDebuff, damagePerRound, rounds, weakness },
   };
 }
 
@@ -237,7 +240,7 @@ function createFighter(side, displayName, character, stats, attacks) {
     primeSpent: false, // Set once the Prime (or Omega) attack has no uses left this battle.
     bloodySpent: false, // Set once the Bloody attack has been used this battle.
     sickSpent: false, // Set once the Sick attack has been used this battle.
-    sickness: null, // { hitChanceDebuff, damagePerRound, roundsLeft, from } while sick
+    sickness: null, // { hitChanceDebuff, damagePerRound, weakness, roundsLeft, from } while sick
     lifeSteal: 0, // Extra lifesteal % on every attack, on top of the attack's and the passive's
     damageReduction: 0, // Taken off every hit received, on top of the passive's and the gear's
     hpRegen: 0, // HP recovered at the end of each turn, on top of the passive's
@@ -396,14 +399,17 @@ function unsickHitChance(actor, target, attack) {
 }
 
 export const attackCritChance = (actor, target, attack) =>
-  critChance(actor.stats) + (hitsWeakness(target, attack) ? RULES.weaknessCritBonus : 0);
+  critChance(actor.stats) + (actor.passive.criticalChance ?? 0) + (hitsWeakness(target, attack) ? RULES.weaknessCritBonus : 0);
+
+// The passive's criticalDamage is extra % on top of the base crit multiplier (25 turns 1.5× into 1.75×).
+const critMultiplier = (actor) => RULES.critMultiplier + (actor.passive.criticalDamage ?? 0) / 100;
 
 function computeDamage(actor, attack, isCrit, afterRest, weak) {
   let damage = attack.damage + Math.floor(actor.stats.s / RULES.strengthPerDamage) + actor.bonusDamage;
   if (actor.passive.lowHpDamage && actor.hp * 2 <= actor.maxHp) damage += actor.passive.lowHpDamage;
   if (afterRest) damage = Math.ceil(damage * RULES.primeAfterRestMultiplier);
   if (weak) damage = Math.ceil(damage * RULES.weaknessMultiplier);
-  return isCrit ? Math.ceil(damage * RULES.critMultiplier) : damage;
+  return isCrit ? Math.ceil(damage * critMultiplier(actor)) : damage;
 }
 
 function heal(fighter, amount) {
@@ -439,7 +445,7 @@ function performAttack(battle, actor, target, attack, rng, emit) {
     landed = true;
     const isCrit = rng() * 100 < attackCritChance(actor, target, attack);
     const reduced = computeDamage(actor, attack, isCrit, afterRest, weak) - (target.passive.damageReduction ?? 0) - target.gear.reduction
-      - target.damageReduction;
+      - target.damageReduction - sicknessWeakness(actor);
     const damage = Math.max(1, reduced);
     const absorbed = Math.min(target.shield, damage);
     target.shield -= absorbed;
@@ -523,6 +529,9 @@ function applyExhaustion(battle, emit) {
     if (fighter.hp === 0) return;
   }
 }
+
+// How much less damage a sick fighter's hits deal.
+export const sicknessWeakness = (fighter) => fighter.sickness?.weakness ?? 0;
 
 // At the start of a sick fighter's turn it takes the sickness damage, ignoring shields.
 // Returns true when that knocks it out.
@@ -757,7 +766,7 @@ export function applyReward(run, reward, replaceIndex = null) {
       run.attacks[reward.index].level = reward.level;
       break;
     case 'learn':
-      if (run.attacks.length < MAX_ATTACKS) run.attacks.push({ name: reward.name, level: 1 });
+      if (run.attacks.length < maxAttacks(run.character)) run.attacks.push({ name: reward.name, level: 1 });
       else if (replaceIndex === null) throw new Error('Choose an attack to forget');
       else run.attacks[replaceIndex] = { name: reward.name, level: 1 };
       break;

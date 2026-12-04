@@ -8,7 +8,7 @@ import {
   attackAtLevel, applyReward, createEnemy, finishBattle, newRun, rollRewards, runTurn, startBattle, turnOrder,
   maxHp, PRIME_LEVEL, SPECIAL, boostedStats, normalizeProfile, ownedCount, buyItem, consumeItems,
   awardRunPoints, rollAlphaDrop, runMaxHp, equipGear, rollEquipmentDrop, canUseAttack, chooseEnemyAction, playerPrimeBonusReady,
-  randomLoadout, RULES, GAME_MODES, attackHitChance, attackCritChance, hitChance, critChance, maxStamina, isOmegaWave, OMEGA_LEVEL, claimBossRewards, isMaster, levelLabel,
+  randomLoadout, RULES, GAME_MODES, attackHitChance, attackCritChance, maxAttacks, hitChance, critChance, maxStamina, isOmegaWave, OMEGA_LEVEL, claimBossRewards, isMaster, levelLabel,
   bloodyAttack, canGoBloody, MAX_BASE_LEVEL, isTough, rankTitle, sickAttack, canGoSick, itemEffects,
 } from '../public/js/engine.mjs';
 
@@ -107,7 +107,7 @@ test('consumed items add 1 to their stat for the run, up to the cap', () => {
   assert.equal(run.stats.s, rook.stats.s + 1);
   assert.equal(run.hp, maxHp(run.stats));
   assert.equal(boostedStats(rook, [item('s'), item('s'), item('s')]).s, 10);
-  assert.equal(rook.stats.s, 9, 'the character itself is unchanged');
+  assert.equal(rook.stats.s, 8, 'the character itself is unchanged');
 });
 
 test('buying spends points, consuming empties the inventory', () => {
@@ -247,7 +247,7 @@ test('strength adds damage and stamina is spent', () => {
   const before = battle.enemy.hp;
   const stamina = battle.player.stamina;
   runTurn(battle, { type: 'attack', index: 0 }, hitNoCrit());
-  assert.equal(before - battle.enemy.hp, 2 + 4); // punch 2 + floor(9 / 2)
+  assert.equal(before - battle.enemy.hp, 2 + 4); // punch 2 + floor(8 / 2)
   assert.equal(battle.player.stamina, stamina - 2 + 1); // cost, then end-of-turn regen
 });
 
@@ -511,8 +511,8 @@ test('full simulated runs always finish without errors', () => {
       const rewards = rollRewards(run, data.attacks);
       assert.ok(rewards.length > 0);
       const reward = rewards[0];
-      applyReward(run, reward, reward.type === 'learn' && run.attacks.length >= 3 ? 0 : null);
-      assert.ok(run.attacks.length <= 3);
+      applyReward(run, reward, reward.type === 'learn' && run.attacks.length >= maxAttacks(run.character) ? 0 : null);
+      assert.ok(run.attacks.length <= maxAttacks(run.character));
       assert.ok(run.attacks.filter((a) => a.level === PRIME_LEVEL).length <= 1);
     }
   }
@@ -835,7 +835,8 @@ test('Sick: same damage as Lv 3, with its stamina cost, hits and sickness from t
   assert.equal(sick.damage, attackAtLevel(def, MAX_BASE_LEVEL).damage);
   assert.equal(sick.staminaCost, def.sick.staminaCost);
   assert.equal(sick.timesHit, def.sick.timesHit);
-  assert.deepEqual(sick.sickness, { hitChanceDebuff: def.sick.hitChanceDebuff, damagePerRound: def.sick.damagePerRound, rounds: def.sick.rounds });
+  assert.deepEqual(sick.sickness, { hitChanceDebuff: def.sick.hitChanceDebuff, damagePerRound: def.sick.damagePerRound, rounds: def.sick.rounds, weakness: def.sick.weakness });
+  assert.equal(sick.stun, def.sick.stun);
   assert.equal(sick.sick, true);
   assert.equal(sick.level, MAX_BASE_LEVEL, 'never counts as a Prime');
 });
@@ -862,13 +863,14 @@ test('Sick is offered once per run, on an unlocked Lv 3 attack that is neither t
 });
 
 // A player holding a Sick attack with the given sickness, against an enemy that always attacks.
-function sickBattle(sickness, playerFaster = true) {
+function sickBattle(sickness, playerFaster = true, stun = false) {
   const run = newRun(character('Rook'), ['punch', 'jab'], [], 'sandbox');
   run.attacks[0].level = MAX_BASE_LEVEL;
   run.attacks[0].sick = true;
   const battle = startBattle(run, character('Juno'), data.attacks, () => 0.5);
   const sick = battle.player.attacks[1];
   sick.sickness = { ...sickness };
+  sick.stun = stun;
   battle.player.stats.a = playerFaster ? 99 : 0;
   battle.enemy.stats.a = 50;
   battle.player.hp = battle.player.maxHp = battle.player.stamina = battle.player.maxStamina = 500;
@@ -920,6 +922,28 @@ test('a 100% hit debuff makes the sick enemy miss for sure, even past the usual 
   const events = runTurn(battle, { type: 'attack', index: 1 }, () => 0);
   assert.ok(events.some((e) => e.type === 'miss' && e.target === 'player'));
   assert.ok(!events.some((e) => e.type === 'hit' && e.target === 'player'));
+});
+
+test('a sick enemy\'s hits deal "weakness" less damage, never below 1', () => {
+  const healthy = sickBattle({ hitChanceDebuff: 0, damagePerRound: 0, rounds: 3, weakness: 0 });
+  runTurn(healthy.battle, { type: 'attack', index: 1 }, () => 0);
+  const normalDamage = 500 - healthy.battle.player.hp;
+  assert.ok(normalDamage > 2);
+
+  const { battle } = sickBattle({ hitChanceDebuff: 0, damagePerRound: 0, rounds: 3, weakness: 2 });
+  runTurn(battle, { type: 'attack', index: 1 }, () => 0);
+  assert.equal(500 - battle.player.hp, normalDamage - 2);
+
+  const crushed = sickBattle({ hitChanceDebuff: 0, damagePerRound: 0, rounds: 3, weakness: 99 });
+  runTurn(crushed.battle, { type: 'attack', index: 1 }, () => 0);
+  assert.equal(500 - crushed.battle.player.hp, 1);
+});
+
+test('a Sick attack with "stun" stuns the enemy as well as making it sick', () => {
+  const { battle } = sickBattle({ hitChanceDebuff: 0, damagePerRound: 0, rounds: 1, weakness: 0 }, true, true);
+  const events = runTurn(battle, { type: 'attack', index: 1 }, () => 0);
+  assert.ok(events.some((e) => e.type === 'sick' && e.target === 'enemy'));
+  assert.ok(events.some((e) => e.type === 'stunned' && e.actor === 'enemy'));
 });
 
 test('sickness damage can finish the enemy, and counts as the Sick attack\'s kill', () => {
@@ -1188,7 +1212,7 @@ test('attacks on a stunned character always hit, until it acts again', () => {
 });
 
 test('the attack a target is weak to gets +5% hit and +4% crit', () => {
-  const { battle } = battleBetween('Rook', 'Lucky Ash', ['kick', 'jab']); // Lucky Ash is weak to kick
+  const { battle } = battleBetween('Bulwark', 'Lucky Ash', ['kick', 'jab']); // Lucky Ash is weak to kick; Bulwark has no crit passive
   const { player, enemy } = battle;
   const [kick, jab] = player.attacks;
   const baseHit = hitChance(player.stats, enemy.stats, enemy.gear.dodge);
@@ -1198,7 +1222,26 @@ test('the attack a target is weak to gets +5% hit and +4% crit', () => {
   assert.equal(attackCritChance(player, enemy, kick), critChance(player.stats) + RULES.weaknessCritBonus);
 
   // Legacy has no weaknesses, so no bonus either.
-  const run = newRun(character('Rook'), ['kick', 'jab'], [], 'legacy');
+  const run = newRun(character('Bulwark'), ['kick', 'jab'], [], 'legacy');
   const legacy = startBattle(run, character('Lucky Ash'), data.attacks);
   assert.equal(attackCritChance(legacy.player, legacy.enemy, legacy.player.attacks[0]), critChance(legacy.player.stats));
+});
+
+test('passives: heavy hit crits more often and harder', () => {
+  const { battle } = battleBetween('Rook', 'Bulwark');
+  const [punch] = battle.player.attacks;
+  assert.equal(attackCritChance(battle.player, battle.enemy, punch), critChance(battle.player.stats) + 10);
+
+  battle.enemy.attacks = [];
+  const before = battle.enemy.hp;
+  runTurn(battle, { type: 'attack', index: 0 }, () => 0); // hits and crits
+  assert.equal(before - battle.enemy.hp, Math.ceil((2 + 4) * 1.75));
+});
+
+test('passives: war veteran holds one extra attack', () => {
+  const run = newRun(character('Wren'), ['punch', 'jab']);
+  applyReward(run, { type: 'learn', name: 'kick' });
+  applyReward(run, { type: 'learn', name: 'bite' });
+  assert.equal(run.attacks.length, 4);
+  assert.throws(() => applyReward(run, { type: 'learn', name: 'haymaker' }));
 });

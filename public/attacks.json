@@ -23,7 +23,8 @@
 			"timesHit":"1",
 			"hitChanceDebuff":"20",
 			"damagePerRound":"0",
-			"stun":true,
+			"stun":false,
+			"weakness":"1",
 			"rounds":"1"
 		}
 	},
@@ -52,6 +53,7 @@
 			"hitChanceDebuff":"50",
 			"damagePerRound":"0",
 			"rounds":"1",
+			"weakness":"0",
 			"stun":false
 		}
 	},
@@ -80,6 +82,7 @@
 			"hitChanceDebuff":"20",
 			"damagePerRound":"1",
 			"rounds":"3",
+			"weakness":"0",
 			"stun":true
 		}
 	},
@@ -108,6 +111,7 @@
 			"hitChanceDebuff":"0",
 			"damagePerRound":"3",
 			"rounds":"3",
+			"weakness":"2",
 			"stun":true
 		}
 	},
@@ -136,6 +140,7 @@
 			"hitChanceDebuff":"10",
 			"damagePerRound":"4",
 			"rounds":"2",
+			"weakness":"3",
 			"stun":false
 		}
 	},
@@ -164,6 +169,7 @@
 			"hitChanceDebuff":"10",
 			"damagePerRound":"5",
 			"rounds":"5",
+			"weakness":"1",
 			"stun":false
 		}
 	},
@@ -192,6 +198,7 @@
 			"hitChanceDebuff":"80",
 			"damagePerRound":"0",
 			"rounds":"2",
+			"weakness":"1",
 			"stun":true
 		}
 	},
@@ -220,6 +227,7 @@
 			"hitChanceDebuff":"100",
 			"damagePerRound":"0",
 			"rounds":"2",
+			"weakness":"0",
 			"stun":true
 		}
 	},
@@ -248,6 +256,7 @@
 			"hitChanceDebuff":"30",
 			"damagePerRound":"0",
 			"rounds":"4",
+			"weakness":"0",
 			"stun":true
 		}
 	}
