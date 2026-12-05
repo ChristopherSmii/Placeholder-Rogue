@@ -53,6 +53,17 @@
 		"description":"Endless thirst takes root inside you."
 	},
 	{
+		"name":"Box Gloves",
+		"stat":"e",
+		"effect":{
+			"lifeSteal":"0",
+			"startBattleShield":"0",
+			"stunChance":"10"
+		},
+		"price":80,
+		"description":"Here comes the knockout!!!"
+	},
+	{
 		"name":"Resistance",
 		"stat":"e",
 		"effect":{

@@ -67,22 +67,42 @@ export const RULES = {
   enemyFormChance: 25, // % chance a non-Alpha enemy gets one then (Alphas always do)
   swampHpRegen: 2, // Swamp raid mode: HP every enemy recovers at the end of each turn
   swampBossExtraDamageReduction: 1, // Swamp raid mode: the Swamp boss's damage reduction on top of a normal enemy's
+  templeDamageReduction: 1, // Jungle Temple mode: damage every enemy (boss included) shrugs off per hit
+  templeHpRegen: 1, // Jungle Temple mode: HP every enemy (boss included) recovers at the end of each turn
+  templeBossShieldPerRound: 2, // Jungle Temple mode: shield the Temple boss gains at the start of every round
   toughDamageReduction: 1, // A Tough character (beat the Jungle boss) with the buff on takes this much less per hit
+  sandboxEnemyMasterAfterWave: 35, // Sandbox: past this wave, every enemy is a Master (bonus HP and stamina)
+  sandboxEnemyFullMovesAfterWave: 40, // Sandbox: past this wave, every enemy has a Prime, a Bloody and a Sick move
+  sandboxEnemyLegendFromWave: 60, // Sandbox: from this wave on, every enemy is also a Legend
+  // A Legend (beat the Temple boss) with the trait on gets all of these:
+  legendBonusStamina: 2, // Extra max stamina
+  legendDodgeChance: 10, // % taken off the enemy's chance to hit, like equipment dodge
+  legendHpRegen: 1, // HP recovered at the end of each turn
+  legendCritChance: 5, // Extra % crit chance
+  legendThorns: 1, // Damage dealt back to anyone who hits it
 };
 
 // `weaknesses: false` turns character weaknesses off; `omegaBoss` ends the run with a boss fight,
 // named `${bossTitle} ${character}`. `bossUnlock` is what beating it unlocks for the held Prime
-// ('omega', 'bloody', 'sick', 'tough', or none: Master only). `enemyLifeSteal` gives every enemy that % of
+// ('omega', 'bloody', 'sick', 'tough', 'legend', or none: Master only). `bossMaster` / `bossTough` give the
+// boss the Master bonuses (HP, stamina) and the Tough damage reduction. `requiresTough` lets only
+// characters that have earned Tough (beat the Jungle boss) play it, whether the buff is switched on or not.
+// Past `enemyMasterAfterWave` every enemy is a Master, from `enemyLegendFromWave` on also a Legend, and past
+// `enemyFullMovesAfterWave` every enemy carries a Prime, a Bloody and a Sick move. `enemyLifeSteal` gives every enemy that % of
 // lifesteal. `enemyDamageReduction` / `bossDamageReduction` take that much off every hit they receive.
-// `enemyHpRegen` heals every enemy that much at the end of each turn. Past `enemyFormsAfterWave`,
+// `enemyHpRegen` heals every enemy that much at the end of each turn (`regenName` names it in the UI).
+// `bossShieldPerRound` gives the boss that much shield at the start of every round, stacking. Past `enemyFormsAfterWave`,
 // enemies may get a Bloody or Sick move (Alphas always do); every mode but Legacy sets it.
 export const GAME_MODES = {
   sandbox: {
     name: 'Sandbox',
-    description: `Endless waves. Every character has a weakness.`,
+    description: `Endless waves. Every character has a weakness. After wave ${RULES.sandboxEnemyMasterAfterWave} every enemy is a Master, after wave ${RULES.sandboxEnemyFullMovesAfterWave} each carries a Prime, a Bloody and a Sick move, and from wave ${RULES.sandboxEnemyLegendFromWave} they are Legends too.`,
     weaknesses: true,
     omegaBoss: false,
     enemyFormsAfterWave: RULES.enemyFormsAfterWave,
+    enemyMasterAfterWave: RULES.sandboxEnemyMasterAfterWave,
+    enemyFullMovesAfterWave: RULES.sandboxEnemyFullMovesAfterWave,
+    enemyLegendFromWave: RULES.sandboxEnemyLegendFromWave,
   },
   legacy: {
     name: 'Legacy',
@@ -128,7 +148,24 @@ export const GAME_MODES = {
     bossTitle: 'Swamp',
     bossUnlock: 'sick',
     enemyHpRegen: RULES.swampHpRegen,
+    regenName: 'Swamp-soaked',
     bossDamageReduction: RULES.swampBossExtraDamageReduction,
+  },
+  temple: {
+    name: 'Jungle Temple',
+    requiresTough: true,
+    description: `Every enemy takes ${RULES.templeDamageReduction} less damage per hit and recovers ${RULES.templeHpRegen} HP each turn. Wave ${RULES.omegaBossWave} is a Tough Master Temple boss with ${RULES.omegaHpMultiplier}× health that gains ${RULES.templeBossShieldPerRound} shield every round. Only Tough characters may enter. Beat it to become a Legend.`,
+    weaknesses: true,
+    omegaBoss: true,
+    enemyFormsAfterWave: RULES.enemyFormsAfterWave,
+    bossTitle: 'Temple',
+    bossUnlock: 'legend',
+    bossMaster: true,
+    bossTough: true,
+    enemyDamageReduction: RULES.templeDamageReduction,
+    enemyHpRegen: RULES.templeHpRegen,
+    regenName: 'Overgrown',
+    bossShieldPerRound: RULES.templeBossShieldPerRound,
   },
 };
 export const DEFAULT_MODE = 'sandbox';
@@ -138,6 +175,10 @@ export function gameMode(mode) {
   if (!found) throw new Error(`Unknown game mode: ${mode}`);
   return found;
 }
+
+// Whether this character may start a run in this mode with what the profile has unlocked.
+export const canPlayMode = (mode, profile, character) =>
+  !gameMode(mode).requiresTough || (profile != null && isTough(profile, character));
 
 export const bossTitle = (mode) => gameMode(mode).bossTitle ?? 'Omega';
 
@@ -244,6 +285,14 @@ function createFighter(side, displayName, character, stats, attacks) {
     lifeSteal: 0, // Extra lifesteal % on every attack, on top of the attack's and the passive's
     damageReduction: 0, // Taken off every hit received, on top of the passive's and the gear's
     hpRegen: 0, // HP recovered at the end of each turn, on top of the passive's
+    regenName: null, // What the UI and log call hpRegen
+    shieldPerRound: 0, // Shield gained at the start of every round, stacking
+    dodge: 0, // % taken off the opponent's hit chance, on top of the gear's
+    critBonus: 0, // Extra % crit chance, on top of the passive's
+    thorns: 0, // Damage dealt back to anyone who hits it, on top of the passive's
+    rankTitle: null, // An enemy's earned title, like the Temple boss's "Tough Master"
+    isMaster: false, // An enemy with Master bonuses (a player's Master status lives on the run)
+    isLegend: false, // Has the Legend trait
     stunChance: 0, // % chance that any attack which lands also stuns, on top of the attack's own stun
     lastAction: null,
   };
@@ -283,14 +332,46 @@ function createPlayerFighter(run, attackDefs) {
   fighter.gear = gearBonuses(run.equipment);
   fighter.maxHp += fighter.gear.hp + masterHpBonus(run);
   fighter.maxStamina += masterStaminaBonus(run);
-  fighter.stamina = fighter.maxStamina;
   fighter.damageReduction = toughReduction(run);
+  if (run.legend) applyLegend(fighter);
+  fighter.stamina = fighter.maxStamina;
   const effects = run.itemEffects ?? NO_ITEM_EFFECTS;
   fighter.lifeSteal += effects.lifeSteal;
   fighter.shield = effects.startBattleShield; // Once per battle; equipment only tops up to its own amount
   fighter.stunChance = effects.stunChance;
   fighter.hp = run.hp;
   return fighter;
+}
+
+// The Legend trait, for a player who earned it or a late Sandbox enemy. Call before filling stamina.
+function applyLegend(fighter) {
+  fighter.isLegend = true;
+  fighter.maxStamina += RULES.legendBonusStamina;
+  fighter.dodge += RULES.legendDodgeChance;
+  fighter.hpRegen += RULES.legendHpRegen;
+  fighter.regenName ??= 'Legend';
+  fighter.critBonus += RULES.legendCritChance;
+  fighter.thorns += RULES.legendThorns;
+}
+
+// Master bonuses for an enemy (a player's come from the run). Call before filling HP and stamina.
+function applyEnemyMaster(enemy) {
+  enemy.isMaster = true;
+  enemy.maxHp += RULES.masterBonusHp;
+  enemy.maxStamina += RULES.masterBonusStamina;
+}
+
+// Makes sure the enemy holds a Prime, a Bloody and a Sick move. A non-Alpha gets a Prime of an attack it
+// doesn't know yet; Bloody and Sick go on its two plain attacks, one each, as extra moves.
+export function giveEnemyFullMoves(enemy, attackDefs, rng = Math.random) {
+  const def = (name) => attackDefs.find((candidate) => candidate.name === name);
+  enemy.attacks = enemy.attacks.filter((attack) => !attack.bloody && !attack.sick);
+  if (!enemy.attacks.some((attack) => isPrimeLevel(attack.level))) {
+    const known = new Set(enemy.attacks.map((attack) => attack.name));
+    enemy.attacks.push(attackAtLevel(pick(attackDefs.filter((candidate) => !known.has(candidate.name)), rng), PRIME_LEVEL));
+  }
+  const [forBloody, forSick] = shuffled(enemy.attacks.filter((attack) => !isPrimeLevel(attack.level)), rng);
+  enemy.attacks.push(bloodyAttack(def(forBloody.name)), sickAttack(def(forSick.name)));
 }
 
 export function pickWildCharacter(characters, rng = Math.random) {
@@ -325,10 +406,21 @@ export function startBattle(run, enemyCharacter, attackDefs, rng = Math.random) 
   const rules = gameMode(run.mode);
   const boss = isOmegaWave(run);
   if (boss) makeOmega(enemy, bossTitle(run.mode));
-  if (enemyFormsActive(run) && (enemy.isAlpha || rng() * 100 < RULES.enemyFormChance)) giveEnemyForm(enemy, attackDefs, rng);
+  const pastWave = (after) => after != null && run.wave > after;
+  if (pastWave(rules.enemyFullMovesAfterWave)) giveEnemyFullMoves(enemy, attackDefs, rng);
+  else if (enemyFormsActive(run) && (enemy.isAlpha || rng() * 100 < RULES.enemyFormChance)) giveEnemyForm(enemy, attackDefs, rng);
   enemy.lifeSteal = rules.enemyLifeSteal ?? 0;
   enemy.damageReduction = (boss ? rules.bossDamageReduction : null) ?? rules.enemyDamageReduction ?? 0;
   enemy.hpRegen = rules.enemyHpRegen ?? 0;
+  enemy.regenName = rules.regenName ?? null;
+  enemy.shieldPerRound = (boss ? rules.bossShieldPerRound : null) ?? 0;
+  if ((boss && rules.bossMaster) || pastWave(rules.enemyMasterAfterWave)) applyEnemyMaster(enemy);
+  if (rules.enemyLegendFromWave != null && run.wave >= rules.enemyLegendFromWave) applyLegend(enemy);
+  const tough = boss && rules.bossTough;
+  if (tough) enemy.damageReduction += RULES.toughDamageReduction;
+  enemy.hp = enemy.maxHp;
+  enemy.stamina = enemy.maxStamina;
+  enemy.rankTitle = [enemy.isLegend ? 'Legend' : null, tough ? 'Tough' : null, enemy.isMaster ? 'Master' : null].filter(Boolean).join(' ') || null;
   if (!rules.weaknesses) {
     player.weakness = null;
     enemy.weakness = null;
@@ -394,12 +486,12 @@ export function attackHitChance(actor, target, attack) {
 
 function unsickHitChance(actor, target, attack) {
   if (isStunned(target)) return RULES.stunnedHitChance;
-  const base = hitChance(actor.stats, target.stats, target.gear.dodge);
+  const base = hitChance(actor.stats, target.stats, target.gear.dodge + (target.dodge ?? 0));
   return hitsWeakness(target, attack) ? Math.min(100, base + RULES.weaknessHitBonus) : base;
 }
 
 export const attackCritChance = (actor, target, attack) =>
-  critChance(actor.stats) + (actor.passive.criticalChance ?? 0) + (hitsWeakness(target, attack) ? RULES.weaknessCritBonus : 0);
+  critChance(actor.stats) + (actor.passive.criticalChance ?? 0) + (actor.critBonus ?? 0) + (hitsWeakness(target, attack) ? RULES.weaknessCritBonus : 0);
 
 // The passive's criticalDamage is extra % on top of the base crit multiplier (25 turns 1.5× into 1.75×).
 const critMultiplier = (actor) => RULES.critMultiplier + (actor.passive.criticalDamage ?? 0) / 100;
@@ -461,11 +553,14 @@ function performAttack(battle, actor, target, attack, rng, emit) {
     }
     // Spines don't fire on a killing blow, so a battle can never end in a double KO.
     if (target.hp === 0) battle.killedBy = { side: actor.side, name: attack.name, level: attack.level };
-    if (target.hp > 0 && target.passive.thorns) {
-      actor.hp = Math.max(0, actor.hp - target.passive.thorns);
+    // Passive spikes and Legend thorns stack into one hit back.
+    const thorns = (target.passive.thorns ?? 0) + (target.thorns ?? 0);
+    if (target.hp > 0 && thorns > 0) {
+      actor.hp = Math.max(0, actor.hp - thorns);
+      const source = target.passive.thorns ? target.passive.name : 'Legend';
       emit({
-        type: 'hit', target: actor.side, amount: target.passive.thorns, crit: false,
-        text: `${target.name}'s ${target.passive.name} deals ${target.passive.thorns} back.`,
+        type: 'hit', target: actor.side, amount: thorns, crit: false,
+        text: `${target.name}'s ${source} deals ${thorns} back.`,
       });
     }
   }
@@ -511,7 +606,7 @@ function endOfTurn(battle, emit) {
     }
     if (fighter.hpRegen) {
       const healed = heal(fighter, fighter.hpRegen);
-      if (healed) emit({ type: 'heal', target: fighter.side, amount: healed, text: `${fighter.name} soaks up the swamp and recovers ${healed} HP.` });
+      if (healed) emit({ type: 'heal', target: fighter.side, amount: healed, text: `${fighter.name}${fighter.regenName ? ` (${fighter.regenName})` : ''} recovers ${healed} HP.` });
     }
   }
   applyExhaustion(battle, emit);
@@ -567,6 +662,10 @@ export function runTurn(battle, playerAction, rng = Math.random) {
       const gained = fighter.gear.shield - fighter.shield;
       fighter.shield = fighter.gear.shield;
       emit({ type: 'shield', target: fighter.side, amount: gained, text: `${fighter.name}'s equipment gives ${gained} shield.` });
+    }
+    if (fighter.shieldPerRound > 0) {
+      fighter.shield += fighter.shieldPerRound;
+      emit({ type: 'shield', target: fighter.side, amount: fighter.shieldPerRound, text: `${fighter.name} gains ${fighter.shieldPerRound} shield.` });
     }
   }
 
@@ -641,9 +740,9 @@ export function randomLoadout(characters, attackDefs, attackCount, rng = Math.ra
 
 // `profile` brings in what earlier boss wins unlocked: Master status, Omega, Bloody and Sick attacks.
 // `useMaster: false` plays a Master character without its Master status, and `useTough: false`
-// switches off the Tough damage reduction. Each works without the other.
-export function newRun(character, startingAttackNames, consumedItems = [], mode = DEFAULT_MODE, profile = null, useMaster = true, useTough = true) {
-  gameMode(mode); // Rejects unknown modes
+// switches off the Tough damage reduction, and `useLegend: false` the Legend trait. Each works without the others.
+export function newRun(character, startingAttackNames, consumedItems = [], mode = DEFAULT_MODE, profile = null, useMaster = true, useTough = true, useLegend = true) {
+  if (!canPlayMode(mode, profile, character)) throw new Error(`${gameMode(mode).name} is only for Tough characters`); // Also rejects unknown modes
   const statCap = statCapFor(profile, character, useMaster);
   const stats = boostedStats(character, consumedItems, statCap);
   const master = statCap === RULES.masterStatCap;
@@ -652,6 +751,7 @@ export function newRun(character, startingAttackNames, consumedItems = [], mode 
     won: false, // Set when the Omega boss falls
     master, // Master status on: higher stat limit, extra HP and stamina
     tough: useTough && profile != null && isTough(profile, character), // Takes less damage per hit
+    legend: useLegend && profile != null && isLegend(profile, character), // Stamina, dodge, regen, crit and thorns
     statCap,
     omegaAttacks: [...(profile?.omegaAttacks ?? [])],
     bloodyAttacks: [...(profile?.bloodyAttacks ?? [])],
@@ -792,24 +892,26 @@ export function normalizeProfile(raw) {
   }
   const points = Number.isInteger(raw?.points) && raw.points > 0 ? raw.points : 0;
   const names = (list) => (Array.isArray(list) ? [...new Set(list.filter((name) => typeof name === 'string'))] : []);
-  return { points, inventory, masters: names(raw?.masters), toughs: names(raw?.toughs), omegaAttacks: names(raw?.omegaAttacks), bloodyAttacks: names(raw?.bloodyAttacks), sickAttacks: names(raw?.sickAttacks) };
+  return { points, inventory, masters: names(raw?.masters), toughs: names(raw?.toughs), legends: names(raw?.legends), omegaAttacks: names(raw?.omegaAttacks), bloodyAttacks: names(raw?.bloodyAttacks), sickAttacks: names(raw?.sickAttacks) };
 }
 
 export const isMaster = (profile, character) => profile.masters.includes(character.name);
 export const isTough = (profile, character) => profile.toughs.includes(character.name);
-// The title a character has earned: "Tough Master", "Master", "Tough" or none.
-export const rankTitle = (profile, character, master = isMaster(profile, character), tough = isTough(profile, character)) =>
-  [tough ? 'Tough' : null, master ? 'Master' : null].filter(Boolean).join(' ') || null;
+export const isLegend = (profile, character) => profile.legends.includes(character.name);
+// The title a character has earned: "Legend Tough Master", "Tough Master", "Master", "Tough" or none.
+export const rankTitle = (profile, character, master = isMaster(profile, character), tough = isTough(profile, character), legend = isLegend(profile, character)) =>
+  [legend ? 'Legend' : null, tough ? 'Tough' : null, master ? 'Master' : null].filter(Boolean).join(' ') || null;
 export const hasOmegaAttack = (profile, attackName) => profile.omegaAttacks.includes(attackName);
 export const hasBloodyAttack = (profile, attackName) => profile.bloodyAttacks.includes(attackName);
 export const hasSickAttack = (profile, attackName) => profile.sickAttacks.includes(attackName);
 
 // Beating a boss makes the character a Master. The Omega and Vampire bosses also unlock their form
-// (Omega, Bloody or Sick) for the Prime attack held at the time; the Jungle boss makes the character Tough.
+// (Omega, Bloody or Sick) for the Prime attack held at the time; the Jungle boss makes the character Tough,
+// and the Temple boss makes it a Legend.
 // Returns only what is new, so a repeat win doesn't announce it twice.
 export function claimBossRewards(profile, run) {
   const prime = run.attacks.find((attack) => isPrimeLevel(attack.level));
-  const rewards = { master: null, tough: null, omegaAttack: null, bloodyAttack: null, sickAttack: null };
+  const rewards = { master: null, tough: null, legend: null, omegaAttack: null, bloodyAttack: null, sickAttack: null };
   if (!isMaster(profile, run.character)) {
     profile.masters.push(run.character.name);
     rewards.master = run.character.name;
@@ -820,6 +922,13 @@ export function claimBossRewards(profile, run) {
     if (!isTough(profile, run.character)) {
       profile.toughs.push(run.character.name);
       rewards.tough = run.character.name;
+    }
+    return rewards;
+  }
+  if (unlock === 'legend') {
+    if (!isLegend(profile, run.character)) {
+      profile.legends.push(run.character.name);
+      rewards.legend = run.character.name;
     }
     return rewards;
   }

@@ -252,11 +252,31 @@ summary { cursor: pointer; text-decoration: underline; }
 .tag.master { color: var(--prime); font-weight: 700; }
 .master-note { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 1rem; border: 1.5px solid var(--prime); border-radius: 8px; }
 .master-note p { margin: 0; flex: 1; }
+.legend-note { border-color: #c9a227; }
 .master-note.off { border-style: dashed; border-color: var(--muted); }
 .master-toggle { width: auto; padding: 2px 10px; white-space: nowrap; }
 .master-toggle[aria-pressed="true"] { background: var(--accent); }
 /* Master characters (with the status switched on) get a light gray border. */
 .char-card.master, .status.master { border-color: var(--prime); }
+/* Legends (with the trait switched on) get a double border: a second hand-drawn line
+   just inside the normal one, so the card keeps its size and wobbly corners. */
+.char-card.legend, .status.legend { position: relative; }
+/* Extra room so the content doesn't crowd the inner line. */
+.char-card.legend { padding: 14px 10px; }
+.status.legend { padding: 18px; }
+.char-card.legend::after, .status.legend::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border: 1.5px solid;
+  border-color: inherit;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: border-color 0.15s, inset 0.15s;
+}
+/* On hover a Legend card shines gold: the inner line turns gold and widens out a little. */
+.char-card.legend:hover:not(:disabled) { box-shadow: 3px 4px 0 #c9a227; }
+.char-card.legend:hover:not(:disabled)::after { border-color: #c9a227; inset: 2px; border-width: 2px; }
 .move.omega { border-style: double; border-width: 5px; }
 .status .passive { font-size: 0.95rem; background: transparent; }
 
@@ -529,6 +549,7 @@ kbd {
   .char-card img { width: 54px; height: 54px; }
   .pips i { width: 12px; height: 12px; }
   .status { padding: 8px; }
+  .status.legend { padding: 12px; }
   .status h2 { font-size: 1.15rem; }
   .status .passive { display: none; }
   .bar { grid-template-columns: 20px minmax(0, 1fr); }

@@ -4,7 +4,7 @@ import {
   newRun, startBattle, pickWildCharacter, runTurn, finishBattle, rollRewards, applyReward,
   boostedStats, normalizeProfile, ownedCount, addToInventory, buyItem, consumeItems,
   awardRunPoints, rollAlphaDrop, killsInRun, canUseAttack, primeUsesPerBattle, playerPrimeBonusReady, hitsWeakness, randomLoadout,
-  GAME_MODES, DEFAULT_MODE, isOmegaWave, bossTitle, isMaster, isTough, rankTitle, hasOmegaAttack, hasBloodyAttack, hasSickAttack, sicknessWeakness, statCapFor, claimBossRewards, canGoOmega,
+  GAME_MODES, DEFAULT_MODE, isOmegaWave, bossTitle, isMaster, isTough, isLegend, rankTitle, canPlayMode, hasOmegaAttack, hasBloodyAttack, hasSickAttack, sicknessWeakness, statCapFor, claimBossRewards, canGoOmega,
 } from './engine.mjs';
 
 const app = document.getElementById('app');
@@ -13,6 +13,7 @@ const PROFILE_KEY = 'doodleRogue.profile';
 const MODE_KEY = 'doodleRogue.mode';
 const MASTER_OFF_KEY = 'doodleRogue.masterOff';
 const TOUGH_OFF_KEY = 'doodleRogue.toughOff';
+const LEGEND_OFF_KEY = 'doodleRogue.legendOff';
 const EVENT_DELAY = 650;
 const STARTING_ATTACKS = 2;
 
@@ -25,6 +26,7 @@ let profile = loadProfile();
 let mode = loadMode(); // The last mode picked, remembered for Quick start; a run keeps its own in run.mode.
 let masterOff = loadNameSet(MASTER_OFF_KEY); // Names of Masters the player switched to normal status
 let toughOff = loadNameSet(TOUGH_OFF_KEY); // Names of Tough characters with the damage reduction switched off
+let legendOff = loadNameSet(LEGEND_OFF_KEY); // Names of Legends with the trait switched off
 
 // --- Small helpers ---
 
@@ -105,13 +107,15 @@ function saveNameSet(key, set) {
 const masterOn = (character) => isMaster(profile, character) && !masterOff.has(character.name);
 // True when the character is Tough and the player left the damage reduction on. Master status doesn't matter.
 const toughOn = (character) => isTough(profile, character) && !toughOff.has(character.name);
+// True when the character is a Legend and the player left the trait on.
+const legendOn = (character) => isLegend(profile, character) && !legendOff.has(character.name);
 const capFor = (character) => statCapFor(profile, character, masterOn(character));
 
-// HP and stamina before a run starts, counting Master bonuses when the status is on.
+// HP and stamina before a run starts, counting Master and Legend bonuses when they are on.
 function startingPools(character, stats) {
   const master = masterOn(character);
   const hp = maxHp(stats) + (master ? RULES.masterBonusHp : 0);
-  const stamina = maxStamina(stats) + (master ? RULES.masterBonusStamina : 0);
+  const stamina = maxStamina(stats) + (master ? RULES.masterBonusStamina : 0) + (legendOn(character) ? RULES.legendBonusStamina : 0);
   return `${hp} HP · ${stamina} stamina`;
 }
 
@@ -219,6 +223,27 @@ function masterNote(character, onChange) {
       on ? 'Master: On' : 'Master: Off'));
 }
 
+// What the Legend trait gives, in one line.
+const legendPerks = () => `+${RULES.legendBonusStamina} stamina, ${RULES.legendDodgeChance}% dodge, ${RULES.legendHpRegen} HP regen per turn, +${RULES.legendCritChance}% crit chance and ${RULES.legendThorns} thorns`;
+
+// Legends can switch their trait off. It works with or without Master or Tough.
+function legendNote(character, onChange) {
+  if (!isLegend(profile, character)) return null;
+  const on = legendOn(character);
+  const toggle = () => {
+    if (on) legendOff.add(character.name);
+    else legendOff.delete(character.name);
+    saveNameSet(LEGEND_OFF_KEY, legendOff);
+    onChange();
+  };
+  return h('div', { class: `master-note legend-note${on ? '' : ' off'}` },
+    h('p', {}, h('b', {}, '👑 Legend'), on
+      ? ` ${legendPerks()} this run.`
+      : ' Legend is off: none of its bonuses this run.'),
+    h('button', { class: 'master-toggle', 'aria-pressed': String(on), onClick: toggle },
+      on ? 'Legend: On' : 'Legend: Off'));
+}
+
 // Tough characters can switch their damage reduction off. It works with or without Master status.
 function toughNote(character, onChange) {
   if (!isTough(profile, character)) return null;
@@ -253,8 +278,11 @@ function weaknessNote(character) {
 }
 
 // Skips every menu: random fighter, random attacks, no items, and the last mode played.
+// Quick start only picks characters allowed in the current mode (the Jungle Temple wants Tough ones).
+const quickStartCharacters = () => data.characters.filter((character) => canPlayMode(mode, profile, character));
+
 function quickStart() {
-  const { character, attackNames } = randomLoadout(data.characters, data.attacks, STARTING_ATTACKS);
+  const { character, attackNames } = randomLoadout(quickStartCharacters(), data.attacks, STARTING_ATTACKS);
   startRun(character, attackNames);
 }
 
@@ -285,6 +313,7 @@ function renderSelect(initial = data.characters[0]) {
       cards[i].classList.toggle('selected', other === character);
       cards[i].setAttribute('aria-pressed', String(other === character));
       cards[i].classList.toggle('master', masterOn(other));
+      cards[i].classList.toggle('legend', legendOn(other));
     });
     if (portrait.getAttribute('src') !== character.picture) portrait.src = character.picture;
     name.textContent = character.name;
@@ -292,6 +321,7 @@ function renderSelect(initial = data.characters[0]) {
     sheet.replaceChildren(...[
       masterNote(character, () => select(character)),
       toughNote(character, () => select(character)),
+      legendNote(character, () => select(character)),
       passiveNote(character.passive),
       weaknessNote(character),
       statBars(character.stats, character.stats, capFor(character)),
@@ -304,7 +334,10 @@ function renderSelect(initial = data.characters[0]) {
       h('p', {}, 'Pick a fighter. Beat whatever wanders in. See how far you get.'),
       h('button', {
         class: 'primary quick-start',
-        title: `Random fighter, random attacks, no items, ${GAME_MODES[mode].name} mode`,
+        title: quickStartCharacters().length
+          ? `Random fighter, random attacks, no items, ${GAME_MODES[mode].name} mode`
+          : `No character can play ${GAME_MODES[mode].name} yet: beat the Jungle boss to make one Tough.`,
+        disabled: quickStartCharacters().length === 0,
         onClick: quickStart,
       }, `Quick start ⚡ (${GAME_MODES[mode].name})`),
       bests ? h('p', { class: 'best' }, bests) : null,
@@ -386,7 +419,7 @@ function startRun(character, attackNames, consumed = []) {
   consumeItems(profile, consumed);
   saveProfile();
   bestAtRunStart = readBest();
-  run = newRun(character, attackNames, consumed, mode, profile, masterOn(character), toughOn(character));
+  run = newRun(character, attackNames, consumed, mode, profile, masterOn(character), toughOn(character), legendOn(character));
   nextBattle();
 }
 
@@ -515,12 +548,15 @@ function renderModePicker(character, attackNames) {
       h('p', {}, inventoryTotal() > 0 ? 'Next you can use items.' : `Picking one starts ${character.name}'s run.`)),
     h('section', { class: 'attack-list' }, Object.entries(GAME_MODES).map(([key, info]) => {
       const best = bestText(key);
+      const allowed = canPlayMode(key, profile, character);
       return h('button', {
         class: `attack-option${key === mode ? ' selected' : ''}`,
         'aria-pressed': key === mode ? 'true' : 'false',
+        disabled: !allowed,
         onClick: () => choose(key),
       },
         h('span', { class: 'attack-name' }, info.name),
+        allowed ? null : h('span', { class: 'attack-meta locked' }, `🔒 Only for Tough characters. Beat the Jungle boss with ${character.name} to unlock.`),
         h('span', { class: 'attack-meta' }, info.description),
         info.enemyFormsAfterWave != null ? h('span', { class: 'attack-meta' },
           `After wave ${info.enemyFormsAfterWave}, enemies may carry a Bloody or Sick move, and Alphas always do.`) : null,
@@ -560,20 +596,25 @@ function fighterPanel(fighter) {
   const picture = h('img', { src: fighter.picture, alt: fighter.name, class: 'fighter-img' });
   const stage = h('div', { class: `stage ${fighter.side}` }, picture);
   const enemyPrime = fighter.side === 'enemy' ? fighter.attacks.find((attack) => isPrimeLevel(attack.level)) : null;
-  const enemyForm = fighter.side === 'enemy' ? fighter.attacks.find((attack) => attack.bloody || attack.sick) : null;
+  const enemyForms = fighter.side === 'enemy' ? fighter.attacks.filter((attack) => attack.bloody || attack.sick) : [];
 
-  const rank = fighter.isOmega ? ' omega' : fighter.isAlpha ? ' alpha' : fighter.side === 'player' && run.master ? ' master' : '';
-  const panel = h('div', { class: `sheet status ${fighter.side}${rank}` },
+  const rank = fighter.isOmega ? ' omega' : fighter.isAlpha ? ' alpha' : (fighter.side === 'player' ? run.master : fighter.isMaster) ? ' master' : '';
+  const legendRank = fighter.isLegend ? ' legend' : '';
+  const panel = h('div', { class: `sheet status ${fighter.side}${rank}${legendRank}` },
     h('div', { class: 'status-head' },
       h('h2', {}, fighter.name),
       badges),
+    fighter.side === 'enemy' && fighter.rankTitle ? h('p', { class: 'passive' }, h('b', {}, `★ ${fighter.rankTitle}`),
+      fighter.isMaster ? ` +${RULES.masterBonusHp} max HP and +${RULES.masterBonusStamina} stamina.` : '') : null,
     hp.el,
     stamina.el,
     passiveNote(fighter.character.passive),
     fighter.lifeSteal > 0 ? h('p', { class: 'passive' }, h('b', {}, 'Vampiric'), ` Heals ${fighter.lifeSteal}% of the damage it deals.`) : null,
-    fighter.damageReduction > 0 ? h('p', { class: 'passive' }, h('b', {}, fighter.side === 'player' ? rankTitle(profile, run.character, run.master, run.tough) : 'Thick hide'),
+    fighter.damageReduction > 0 ? h('p', { class: 'passive' }, h('b', {}, fighter.side === 'player' ? rankTitle(profile, run.character, run.master, run.tough, run.legend) : fighter.rankTitle ?? 'Thick hide'),
       ` Takes ${fighter.damageReduction} less damage from every hit.`) : null,
-    fighter.hpRegen > 0 ? h('p', { class: 'passive' }, h('b', {}, 'Swamp-soaked'), ` Recovers ${fighter.hpRegen} HP at the end of every turn.`) : null,
+    fighter.isLegend ? h('p', { class: 'passive' }, h('b', {}, '👑 Legend'), ` ${legendPerks()}.`) : null,
+    fighter.hpRegen > 0 && fighter.regenName !== 'Legend' ? h('p', { class: 'passive' }, h('b', {}, fighter.regenName ?? 'Regenerating'), ` Recovers ${fighter.hpRegen} HP at the end of every turn.`) : null,
+    fighter.shieldPerRound > 0 ? h('p', { class: 'passive' }, h('b', {}, 'Temple guardian'), ` Gains ${fighter.shieldPerRound} shield at the start of every round.`) : null,
     fighter.stunChance > 0 ? h('p', { class: 'passive' }, h('b', {}, 'Stunning'), ` Every hit has a ${fighter.stunChance}% chance to stun.`) : null);
 
   return {
@@ -599,7 +640,7 @@ function fighterPanel(fighter) {
         fighter.weakness ? h('span', { class: 'badge weak' }, `Weak: ${titleCase(fighter.weakness)}`) : null,
         enemyPrime ? h('span', { class: `badge prime${primeSpent ? ' spent' : ''}` },
           primeSpent ? 'Prime used' : `Prime ${titleCase(enemyPrime.name)}`) : null,
-        enemyForm ? formBadge(enemyForm, enemyForm.bloody ? bloodySpent : sickSpent) : null,
+        ...enemyForms.map((form) => formBadge(form, form.bloody ? bloodySpent : sickSpent)),
       ].filter(Boolean));
     },
   };
@@ -967,6 +1008,10 @@ function renderWin(beaten) {
   const prime = run.attacks.find((attack) => isPrimeLevel(attack.level));
   const bossUnlock = GAME_MODES[run.mode].bossUnlock;
   const formUnlock = !bossUnlock ? null
+    : bossUnlock === 'legend'
+    ? (unlocked.legend
+      ? `👑 ${unlocked.legend} is now a Legend: in future runs they get ${legendPerks()} (you can switch it off).`
+      : `${run.character.name} is already a Legend.`)
     : bossUnlock === 'tough'
     ? (unlocked.tough
       ? `🛡 ${unlocked.tough} is now Tough: they take ${RULES.toughDamageReduction} less damage from every hit in future runs, with or without Master status (you can switch it off).`

@@ -2,7 +2,7 @@
 	{
 		"name":"Rook",
 		"stats":{ "s":8, "p":3, "e":5, "c":2, "i":2, "a":4, "l":1 },
-		"passive":{ "name":"Heavy Hit", "description":"Does extra critical damage with a higher critical chance.", "criticalChance":10, "criticalDamage":25 },
+		"passive":{ "name":"Heavy Hit", "description":"Does 15% extra critical damage with a 5% higher critical chance.", "criticalChance":5, "criticalDamage":15 },
 		"picture":"placeHolder.png",
 		"weakness":"haymaker"
 	},
@@ -22,8 +22,8 @@
 	},
 	{
 		"name":"Lucky Ash",
-		"stats":{ "s":3, "p":4, "e":3, "c":6, "i":3, "a":4, "l":7 },
-		"passive":{},
+		"stats":{ "s":2, "p":3, "e":3, "c":3, "i":3, "a":4, "l":7 },
+		"passive":{ "name":"Lucky", "description":"Has an extra 25% chance for a critical hit.", "criticalChance":25 },
 		"picture":"placeHolder.png",
 		"weakness":"kick"
 	},
